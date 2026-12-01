@@ -53,10 +53,14 @@ const MORNING = new Date('2026-12-01T16:00:00Z');    // 1 dic, 10:00
   await page.fill('#ob-name', 'Curso de ventas'); await page.fill('#ob-amount', '500'); await page.fill('#ob-ret', '4000');
   await page.click('#sheet .seg label:has(input[name="sev"][value="baja"])');
   await page.click('#sheet .seg label:has(input[name="dev"][value="3"])');
+  await page.click('#sheet .seg label:has(input[name="rel"][value="2"])');
+  await page.click('#sheet .seg label:has(input[name="prod"][value="5"])');
   await shot(page, '5-nuevo-pago');
   await page.click('#sheet form[data-form="ob"] button[type="submit"]');
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('qubo.v1')).obligations.find(o => o.name === 'Curso de ventas'));
-  assert.deepStrictEqual([saved.amount, saved.ret, saved.dev, saved.sev], [50000, 400000, 3, 'baja']);
+  assert.deepStrictEqual([saved.amount, saved.ret, saved.dev, saved.rel, saved.prod, saved.sev], [50000, 400000, 3, 2, 5, 'baja']);
+  await page.click('#sheet [data-act="ob-edit"]:has-text("Curso de ventas")'); await shot(page, '5b-editar-curso');
+  await page.click('#sheet [data-act="back"]');
 
   // Ajustes: avisos
   await page.click('#sheet [data-tab="aj"]'); await shot(page, '6-ajustes', false);

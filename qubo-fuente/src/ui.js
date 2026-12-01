@@ -136,7 +136,8 @@ const Store = (() => {
     const imp = it ? it.imp : Core.impact(o), out = [];
     if (o.sev === 'critica') out.push('<span class="tag k-pay">Crítica</span>');
     if (o.ret > 0) out.push(`<span class="tag k-rent" title="Rentabilidad">${ICON.up}${S$(o.ret)}</span>`);
-    if (imp.dev > 0) out.push(`<span class="tag k-dev" title="Desarrollo personal">Personal <span class="pips">${'●'.repeat(imp.dev)}${'○'.repeat(5 - imp.dev)}</span></span>`);
+    const pips = (k, label, title, n) => n > 0 ? `<span class="tag ${k}" title="${title}">${label} <span class="pips">${'●'.repeat(n)}${'○'.repeat(5 - n)}</span></span>` : '';
+    out.push(pips('k-dev', 'Personal', 'Desarrollo personal', imp.dev), pips('k-rel', 'Relación', 'Relaciones', imp.rel), pips('k-prod', 'Productivo', 'Productividad', imp.prod));
     return out.join('');
   }
 
@@ -325,7 +326,13 @@ const Store = (() => {
           <div class="field k-rent">${moneyField('ob-ret', 'Rentabilidad: ¿cuánto te deja a futuro?', o && o.ret ? o.ret : null, { help: 'Ej.: pagar $100 de anuncio que te deja $3,000. Vacío si no deja dinero.' })}</div>
           <fieldset class="field"><legend>Desarrollo personal</legend>
             ${seg('dev', DEV_LABEL.map((t, i) => [i, i ? String(i) : '0', 'k-dev']), o ? o.dev : 0)}
-            <small>Cuánto te ayuda a ti: salud, imagen, estudio. Pesa un poco más que la rentabilidad.</small></fieldset>
+            <small>Cuánto te ayuda a ti: salud, imagen, estudio.</small></fieldset>
+          <fieldset class="field"><legend>Relaciones</legend>
+            ${seg('rel', DEV_LABEL.map((t, i) => [i, String(i), 'k-rel']), o ? o.rel : 0)}
+            <small>¿Cuida tu relación con esa persona? 0 si no cambia nada.</small></fieldset>
+          <fieldset class="field"><legend>Productividad</legend>
+            ${seg('prod', DEV_LABEL.map((t, i) => [i, String(i), 'k-prod']), o ? o.prod : 0)}
+            <small>¿Te hace más productivo? Internet, herramientas, transporte. 0 si no.</small></fieldset>
           <label class="check"><input type="checkbox" id="ob-partial" name="partial"${o && o.partial ? ' checked' : ''}> Acepta pagos parciales</label>
           <div id="ob-min-wrap"${o && o.partial ? '' : ' hidden'}>${moneyField('ob-min', 'Pago mínimo', o && o.min ? o.min : null, { help: 'Vacío si no hay mínimo.' })}</div>
           <details><summary>Más opciones</summary><div class="more">
@@ -469,7 +476,7 @@ const Store = (() => {
       <details><summary>Cómo decide QUBO</summary><ol class="rules">
         <li>Solo reparte dinero real: en mano, menos apartado, menos tu reserva de seguridad.</li>
         <li>Lo crítico (corte, desalojo, embargo) siempre va primero.</li>
-        <li>Lo demás se ordena por puntaje: consecuencia × 2.5 + desarrollo personal × 1.15 + rentabilidad × 1 + prioridad. El desarrollo personal pesa un poco más que la rentabilidad.</li>
+        <li>Lo demás se ordena por puntaje: consecuencia × 2.5 + desarrollo personal × 1.15 + relaciones × 1.1 + productividad × 1.05 + rentabilidad × 1 + prioridad. Lo personal va un poco arriba del dinero.</li>
         <li>Rentabilidad: cuántas veces regresa lo que pagas. $100 que deja $3,000 vale 4.9 de 5; $800 que deja $1,500 vale 1.5.</li>
         <li>Proyecta tus ingresos día por día; lo que no alcanza a cubrirse a tiempo se aparta desde hoy.</li>
         <li>PAGAR cuando falta poco para vencer y alcanza; si no, RESERVAR.</li>
@@ -692,7 +699,7 @@ const Store = (() => {
       const res = commit((s, day, ts) => Core.ops.saveObligation(s, {
         id: q.id, newId: q.newId, entry: q.entry, ts, name: E.name.value, amount, pending, due: E.due.value, sev: E.sev.value,
         prio: Number(E.prio.value), partial: E.partial.checked, min, dest: E.dest.value, status: E.status.value,
-        ret, dev: Number(E.dev.value) }, day));
+        ret, dev: Number(E.dev.value), rel: Number(E.rel.value), prod: Number(E.prod.value) }, day));
       if (!res.ok && !res.dup) return setErr(f, res.msg);
       openSheet('config', { tab: 'ob' }); toast('Guardado');
     },
