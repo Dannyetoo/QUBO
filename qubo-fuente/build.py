@@ -25,8 +25,8 @@ index = f'''<!doctype html>
 <title>QUBO</title>
 <meta name="description" content="Registra ingresos y decide qué pagar, qué reservar y qué conservar.">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#EDF0EE" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0F1513" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F3F5F2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0E1412" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="QUBO">
@@ -51,6 +51,10 @@ index = f'''<!doctype html>
 (H / 'index.html').write_text(index, encoding='utf-8')
 for n in ('sw.js', 'manifest.webmanifest', 'LEEME.txt', 'icon-180.png', 'icon-192.png', 'icon-512.png'):
     if (R / 'src' / n).exists(): (H / n).write_bytes((R / 'src' / n).read_bytes())
+# Copia a la carpeta que publica GitHub Pages (raíz del repositorio)
+PUB = R.parent / 'qubo-hostinger'
+if PUB.is_dir():
+    for f in H.iterdir(): (PUB / f.name).write_bytes(f.read_bytes())
 with zipfile.ZipFile(R / 'dist' / 'qubo-hostinger.zip', 'w', zipfile.ZIP_DEFLATED) as z:
     for f in sorted(H.iterdir()): z.write(f, f.name)
 print('ok', {f.name: f.stat().st_size for f in sorted(H.iterdir())})

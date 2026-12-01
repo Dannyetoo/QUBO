@@ -13,3 +13,6 @@ __pycache__/
 .venv/
 venv/
 env/
+
+# Salida local del empaquetado (lo publicado vive en qubo-hostinger/)
+qubo-fuente/dist/
