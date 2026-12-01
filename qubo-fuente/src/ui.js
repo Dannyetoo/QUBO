@@ -32,29 +32,42 @@ const Store = (() => {
    ========================================================================== */
 (() => {
   'use strict';
-  const HOSTED = false;   // el empaquetado para Hostinger lo cambia a true (descarga de respaldo y modo sin conexión)
+  const HOSTED = false;   // el empaquetado para publicar lo cambia a true (descarga de respaldo, modo sin conexión, notificaciones)
 
   const $ = (sel, root) => (root || document).querySelector(sel);
   const view = $('#view'), sheet = $('#sheet'), toastEl = $('#toast');
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // Montos: centavos chicos en lo grande; sin ".00" en lo demás.
   const M = c => { const p = Core.moneyParts(c); return `<span class="m">${p.sign}$${p.whole}<i>.${p.frac}</i></span>`; };
+  const S$ = c => { const p = Core.moneyParts(c); return `${p.sign}$${p.whole}${p.frac === '00' ? '' : '.' + p.frac}`; };
   const T = Core.money;
 
   const dfDay = new Intl.DateTimeFormat('es-MX', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const dfShort = new Intl.DateTimeFormat('es-MX', { weekday: 'short', day: 'numeric', timeZone: 'UTC' });
   const dayLabel = iso => dfDay.format(new Date(iso + 'T12:00:00Z')).replace(/[.,]/g, '');
+  const dayShort = iso => dfShort.format(new Date(iso + 'T12:00:00Z')).replace(/[.,]/g, '');
   const stamp = ts => new Intl.DateTimeFormat('es-MX', { timeZone: state.settings.tz, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(ts)).replace(/\./g, '');
-  const clock = () => new Intl.DateTimeFormat('es-MX', { timeZone: state.settings.tz, hour: '2-digit', minute: '2-digit' }).format(new Date());
-  function whenText(days) {
-    if (days < -1) return `Venció hace ${-days} días`;
+  function when(days, iso) {
+    if (days < -1) return `Venció hace ${-days} d`;
     if (days === -1) return 'Venció ayer';
-    if (days === 0) return 'Vence hoy';
-    if (days === 1) return 'Vence mañana';
-    return `Vence en ${days} días`;
+    if (days === 0) return 'Hoy';
+    if (days === 1) return 'Mañana';
+    if (days <= 6) return `En ${days} días`;
+    return dayShort(iso);
   }
+
+  const ICON = {
+    x: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+    up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l6-6 4 4 6-7M14 8h6v6"/></svg>',
+  };
+  const DEV_LABEL = ['Nada', 'Poco', 'Algo', 'Medio', 'Mucho', 'Total'];
+  const SEV_SHORT = { critica: 'Crítica', alta: 'Alta', media: 'Media', baja: 'Baja' };
+  const SEV_K = { critica: 'k-pay', alta: 'k-res', media: 'k-rent', baja: 'k-keep' };
 
   /* ---------- Estado y guardado ---------- */
 
-  let state = boot(), lastPlan = null, cur = null, flash = null, undoFn = null, toastTimer = 0;
+  let state = boot(), lastPlan = null, cur = null, undoFn = null, toastTimer = 0, askOther = false;
 
   function boot() {
     const raw = Store.read(), s = Core.normalize(raw);
@@ -78,10 +91,12 @@ const Store = (() => {
   /* ---------- Pantalla principal ---------- */
 
   function render() {
-    const p = lastPlan = Core.plan(state, new Date());
+    const now = new Date();
+    const p = lastPlan = Core.plan(state, now);
+    const notes = Core.notices(state, now);
     $('#today').textContent = dayLabel(p.today);
-    const note = flash; flash = null;
-    view.innerHTML = banner() + hero(p) + nextDue(p) + planBlock(p, note) + alerts(p);
+    view.innerHTML = banner() + ask(notes) + hero(p) + nextDue(p) + planBlock(p) + alerts(p, notes);
+    Phone.sync(notes);
   }
 
   function banner() {
@@ -90,133 +105,133 @@ const Store = (() => {
       <button class="link" type="button" data-act="demo-clear">Borrar y usar los míos</button></div>`;
   }
 
+  // Aviso principal: ¿hoy recibiste tu ingreso?
+  function ask(notes) {
+    const n = notes.find(x => x.kind === 'income');
+    if (!n) return '';
+    return `<section class="card ask" id="ask" aria-label="Ingreso de hoy">
+      <p>¿Hoy recibiste ${S$(n.amount)}?</p>
+      ${askOther ? `<form data-form="ask" novalidate>
+          <span class="money"><input type="text" inputmode="decimal" autocomplete="off" id="ask-amount" name="amount" placeholder="¿Cuánto?" aria-label="Cantidad recibida hoy"></span>
+          <button class="btn tint k-keep" type="submit">Guardar</button>
+        </form><p class="err" role="alert"></p>`
+      : `<div class="acts">
+          <button class="btn tint k-keep" type="button" data-act="ask-yes" data-amount="${n.amount}" data-key="${esc(n.key)}" data-rev="${state.rev}">Sí, ${S$(n.amount)}</button>
+          <button class="btn" type="button" data-act="ask-other">Otra cantidad</button>
+          <button class="btn" type="button" data-act="dismiss" data-key="${esc(n.key)}">Nada hoy</button>
+        </div>`}
+    </section>`;
+  }
+
   function hero(p) {
     return `<section class="hero">
       <p class="label">Disponible</p>
       <p class="big${p.free < 0 ? ' neg' : ''}">${M(p.free)}</p>
-      <dl class="pair">
-        <div><dt>Reservado</dt><dd>${M(p.reservedTotal)}</dd></div>
-        <div><dt>Total en mano</dt><dd>${M(p.cash)}</dd></div>
-      </dl>
+      <p class="minis"><span class="k-res"><i class="dot"></i>Apartado <b>${S$(p.reservedTotal)}</b></span>
+        <span><i class="dot k-ink"></i>En mano <b>${S$(p.cash)}</b></span></p>
     </section>`;
   }
 
-  function coverage(it) {
-    const rest = Math.max(0, it.pending - it.reserved - it.now - it.future - it.short);
-    const seg = [['b-res', 'k-res', 'Apartado', it.reserved], ['b-now', 'k-now', 'Con lo de hoy', it.now],
-      ['b-fut', 'l-fut', 'Proyectado', it.future], ['b-miss', 'k-pay', 'Falta', it.short], ['b-rest', '', '', rest]];
-    const bar = seg.filter(s => s[3] > 0).map(s => `<span class="${s[0]}" style="flex:${s[3]}"></span>`).join('');
-    const legend = seg.filter(s => s[3] > 0 && s[2]).map(s => `<span class="${s[1]}">${s[2]} ${T(s[3])}</span>`).join('');
-    return `<div class="bar" role="img" aria-label="Cobertura del pago">${bar}</div><p class="legend">${legend}</p>`;
+  function impactTags(o, it) {
+    const imp = it ? it.imp : Core.impact(o), out = [];
+    if (o.sev === 'critica') out.push('<span class="tag k-pay">Crítica</span>');
+    if (o.ret > 0) out.push(`<span class="tag k-rent" title="Rentabilidad">${ICON.up}${S$(o.ret)}</span>`);
+    if (imp.dev > 0) out.push(`<span class="tag k-dev" title="Desarrollo personal">Personal <span class="pips">${'●'.repeat(imp.dev)}${'○'.repeat(5 - imp.dev)}</span></span>`);
+    return out.join('');
   }
 
   function nextDue(p) {
     if (!p.next) return '';
-    const { it, projDaily, projConf } = p.next;
-    let proj = '';
-    if (it.days > 0) {
-      proj = projDaily + projConf > 0
-        ? `Antes de esa fecha proyectas ${T(projDaily)} de ingreso diario${projConf ? ` y ${T(projConf)} confirmados` : ''}. Es una estimación, no saldo.`
-        : 'Sin ingresos proyectados antes de esa fecha.';
-    }
-    return `<section class="next">
-      <div class="row wrap"><p class="label">Próximo vencimiento</p>
-        <p class="when${it.days <= 1 ? ' hot' : ''}">${whenText(it.days)} · ${dayLabel(it.o.due)}</p></div>
-      <div class="row"><h2>${esc(it.o.name)}</h2><p class="amt">${M(it.pending)}</p></div>
-      ${coverage(it)}
-      ${proj ? `<p class="cap">${proj}</p>` : ''}
+    const it = p.next.it;
+    const rest = Math.max(0, it.pending - it.reserved - it.now - it.future - it.short);
+    const seg = [['k-res', '', 'Apartado', it.reserved], ['k-ink', '', 'De hoy', it.now],
+      ['', 'b-fut', 'Por llegar', it.future], ['k-pay', '', 'Falta', it.short], ['', 'b-rest', '', rest]];
+    const bar = seg.filter(s => s[3] > 0).map(s => `<span class="${s[0]} ${s[1]}" style="flex:${s[3]}"></span>`).join('');
+    const legend = seg.filter(s => s[3] > 0 && s[2]).map(s => `<span class="${s[0] || 'l-fut'}">${s[2]} ${S$(s[3])}</span>`).join('');
+    return `<section class="card next">
+      <div class="row"><p class="label">Próximo pago</p><span class="tag${it.days <= 1 ? ' k-pay' : ''}">${when(it.days, it.o.due)}</span></div>
+      <div class="row"><h2>${esc(it.o.name)}</h2><p class="amt">${S$(it.pending)}</p></div>
+      <div class="bar" role="img" aria-label="Cobertura del pago">${bar}</div><p class="legend">${legend}</p>
     </section>`;
   }
 
-  function payItem(a) {
-    const it = a.it, bits = [`${whenText(it.days)} (${dayLabel(it.o.due)})`];
-    if (it.o.sev === 'critica' || it.o.sev === 'alta') bits.push(`consecuencia ${Core.SEV_LABEL[it.o.sev].toLowerCase()}`);
-    let why = bits.join(' · ') + '.';
-    if (!a.full) why += ` Pago parcial${it.minEff && a.amount >= it.minEff ? ' que cubre el mínimo' : ''}; quedarán ${T(it.pending - a.amount)}.`;
-    if (a.fromReserve > 0) why += ` ${T(a.fromReserve)} salen de lo que ya apartaste.`;
-    if (it.o.dest) why += ` Destino: ${esc(it.o.dest)}.`;
-    return `<li><strong>${esc(it.o.name)}</strong><span class="it-amt">${M(a.amount)}</span>
-      <p class="why">${why}</p>
-      <button class="btn sm" type="button" data-act="move" data-kind="pay" data-ob="${esc(it.o.id)}" data-amount="${a.amount}" data-key="r:pay:${esc(it.o.id)}:${state.rev}">Confirmar pago</button></li>`;
+  function item(a, kind) {
+    const it = a.it, o = it.o;
+    let note = '';
+    if (kind === 'pay') {
+      if (!a.full) note = `Parcial · quedan ${S$(it.pending - a.amount)}`;
+      else if (a.fromReserve > 0) note = `Usa ${S$(a.fromReserve)} ya apartados`;
+    } else if (a.incomplete) {
+      note = `Faltan ${S$((o.partial ? (it.minEff || 1) : it.pending) - it.reserved - it.now)} para pagarlo`;
+    } else if (it.short > 0) note = `No se completa a tiempo`;
+    const due = `<span class="tag when${it.days <= 1 ? ' hot' : ''}">${when(it.days, o.due)}</span>`;
+    const btn = kind === 'pay' ? 'Pagar' : 'Apartar';
+    return `<li><strong>${esc(o.name)}</strong><span class="it-amt">${S$(a.amount)}</span>
+      <span class="tags">${due}${impactTags(o, it)}</span>
+      <button class="go" type="button" data-act="move" data-kind="${kind}" data-ob="${esc(o.id)}" data-amount="${a.amount}" data-key="r:${kind}:${esc(o.id)}:${state.rev}">${btn}</button>
+      ${note ? `<p class="note">${note}</p>` : ''}</li>`;
   }
 
-  function reserveItem(a) {
-    const it = a.it;
-    let why = `${whenText(it.days)} (${dayLabel(it.o.due)}). `;
-    if (a.incomplete) {
-      const target = it.o.partial ? (it.minEff || 1) : it.pending;
-      why += `Todavía no alcanza para pagarlo: faltan ${T(target - it.reserved - it.now)}. Aparta esto mientras tanto.`;
-    } else if (it.short > 0) why += 'No se completa a tiempo: aparta todo lo que puedas.';
-    else if (a.protectedPart > 0) why += 'Tus ingresos proyectados no alcanzan a cubrirlo: aparta desde hoy.';
-    else if (it.extra > 0 && it.extra === a.amount) why += 'Abono por encima del mínimo.';
-    else why += 'Vencimiento cercano: apártalo para no depender de ingresos que aún no llegan.';
-    return `<li><strong>${esc(it.o.name)}</strong><span class="it-amt">${M(a.amount)}</span>
-      <p class="why">${why}</p>
-      <button class="btn sm" type="button" data-act="move" data-kind="reserve" data-ob="${esc(it.o.id)}" data-amount="${a.amount}" data-key="r:reserve:${esc(it.o.id)}:${state.rev}">Confirmar apartado</button></li>`;
-  }
-
-  function planBlock(p, note) {
+  function planBlock(p) {
     if (!state.obligations.length) {
-      return `<section class="plan" id="plan"><p class="label">Reparto</p>
-        <p class="none">Agrega tus obligaciones y te diré qué pagar, qué apartar y qué conservar.</p>
-        <button class="btn" type="button" data-act="ob-new">Agregar obligación</button></section>`;
+      return `<section class="card plan" id="plan"><p class="label">Reparto</p>
+        <p class="none">Agrega lo que tienes que pagar y te diré qué hacer con cada ingreso.</p>
+        <button class="btn primary" type="button" data-act="ob-new">Agregar pago</button></section>`;
     }
-    const split = p.free > 0 ? `<div class="bar" role="img" aria-label="Reparto del dinero disponible">
-        ${[['b-pay', p.payFree], ['b-res', p.reserveTotal], ['b-keep', p.keep]].filter(s => s[1] > 0).map(s => `<span class="${s[0]}" style="flex:${s[1]}"></span>`).join('')}</div>` : '';
+    const split = p.free > 0 ? `<div class="bar" role="img" aria-label="Reparto del disponible">
+        ${[['k-pay', p.payFree], ['k-res', p.reserveTotal], ['k-keep', p.keep]].filter(s => s[1] > 0).map(s => `<span class="${s[0]}" style="flex:${s[1]}"></span>`).join('')}</div>` : '';
     const keepRows = [];
-    if (p.safety > 0) keepRows.push(`<p class="kv"><span>Reserva de seguridad${p.cushion < p.safety ? ` (meta ${T(p.safety)})` : ''}</span><span>${M(p.cushion)}</span></p>`);
-    if (p.keepExtra > 0 || !p.safety) keepRows.push(`<p class="kv"><span>Libre, sin compromiso</span><span>${M(p.keepExtra)}</span></p>`);
-    const fromRes = p.payTotal - p.payFree;
+    if (p.safety > 0) keepRows.push(`<p class="kv"><span>Seguridad</span><span>${S$(p.cushion)}</span></p>`);
+    if (p.keepExtra > 0 || !p.safety) keepRows.push(`<p class="kv"><span>Libre</span><span>${S$(p.keepExtra)}</span></p>`);
     return `<section class="plan" id="plan">
-      <p class="label">Reparte ahora</p>
-      <p class="mid">${M(p.distribute)}</p>
-      <p class="cap">${p.distribute > 0 ? `de tus ${T(p.free)} disponibles.` : 'Hoy no hay nada que repartir.'}${fromRes > 0 ? ` Además usarás ${T(fromRes)} que ya tenías apartados.` : ''}</p>
-      ${note ? `<p class="note">Ingreso de ${T(note)} registrado. El reparto ya lo incluye.</p>` : ''}
+      <div class="plan-head"><p class="label">Reparte hoy</p><p class="mid">${S$(p.distribute)}</p></div>
       ${split}
-      <div class="cube pay"><header><span class="sq"></span><h3>Pagar</h3><span class="tot">${M(p.payTotal)}</span></header>
-        ${p.pay.length ? `<ul class="items">${p.pay.map(payItem).join('')}</ul>` : '<p class="none">Nada por pagar todavía.</p>'}</div>
-      <div class="cube reserve"><header><span class="sq"></span><h3>Reservar</h3><span class="tot">${M(p.reserveTotal)}</span></header>
-        ${p.reserve.length ? `<ul class="items">${p.reserve.map(reserveItem).join('')}</ul>` : '<p class="none">Nada nuevo por apartar.</p>'}</div>
-      <div class="cube keep"><header><span class="sq"></span><h3>Conservar</h3><span class="tot">${M(p.keep)}</span></header>
-        ${keepRows.join('')}</div>
+      <div class="cube k-pay"><header><h3>Pagar</h3><span class="tot">${S$(p.payTotal)}</span></header>
+        ${p.pay.length ? `<ul class="items">${p.pay.map(a => item(a, 'pay')).join('')}</ul>` : '<p class="none">Nada por pagar.</p>'}</div>
+      <div class="cube k-res"><header><h3>Reservar</h3><span class="tot">${S$(p.reserveTotal)}</span></header>
+        ${p.reserve.length ? `<ul class="items">${p.reserve.map(a => item(a, 'reserve')).join('')}</ul>` : '<p class="none">Nada por apartar.</p>'}</div>
+      <div class="cube k-keep"><header><h3>Conservar</h3><span class="tot">${S$(p.keep)}</span></header>${keepRows.join('')}</div>
     </section>`;
   }
 
-  function alerts(p) {
+  function alerts(p, notes) {
     const out = [];
-    if (!Store.ok) out.push('<div class="alert k-pay"><p>Este navegador no está guardando datos. Lo que registres se perderá al cerrar: copia un respaldo desde Configuración.</p></div>');
-    if (p.free < 0) out.push(`<div class="alert k-pay"><p>Tienes ${T(-p.free)} más apartado que dinero real. Libera un apartado o corrige tu saldo en Movimientos.</p></div>`);
+    const line = (k, html, btn) => `<div class="alert ${k}"><i class="dot"></i><p>${html}</p>${btn || '<span></span>'}</div>`;
+    if (!Store.ok) out.push(line('k-pay', 'Este navegador no está guardando. Copia un respaldo.'));
+    if (p.free < 0) out.push(line('k-pay', `Apartaste ${S$(-p.free)} de más.`, '<button class="btn" type="button" data-act="open-history">Revisar</button>'));
     for (const it of p.shorts) {
-      let t = `<strong>${esc(it.o.name)}</strong>: faltan ${T(it.short)} para el ${dayLabel(it.o.due)}. `;
-      t += it.lateDate ? `Con lo proyectado se completaría hacia el ${dayLabel(it.lateDate)}.` : 'Lo proyectado no alcanza a completarlo.';
-      if (it.days <= state.settings.payDays && p.cushion > 0) t += ` Tu reserva de seguridad tiene ${T(p.cushion)}; usarla es decisión tuya.`;
-      out.push(`<div class="alert k-pay"><p>${t}</p><button class="btn sm" type="button" data-act="ob-edit" data-ob="${esc(it.o.id)}">Ver obligación</button></div>`);
+      out.push(line('k-pay', `<b>${esc(it.o.name)}</b>: faltan ${S$(it.short)}${it.lateDate ? ` · completo hacia el ${dayShort(it.lateDate)}` : ''}`,
+        `<button class="btn" type="button" data-act="ob-edit" data-ob="${esc(it.o.id)}">Ver</button>`));
     }
     for (const r of p.releases) {
-      out.push(`<div class="alert k-res"><p>Sugerencia: libera ${T(r.amount)} apartados para <strong>${esc(r.from.o.name)}</strong> y úsalos en <strong>${esc(r.for.o.name)}</strong>, que pesa más.</p>
-        <button class="btn sm" type="button" data-act="move" data-kind="release" data-ob="${esc(r.from.o.id)}" data-amount="${r.amount}" data-key="r:release:${esc(r.from.o.id)}:${state.rev}">Liberar</button></div>`);
+      out.push(line('k-res', `Pasa ${S$(r.amount)} de <b>${esc(r.from.o.name)}</b> a <b>${esc(r.for.o.name)}</b>`,
+        `<button class="btn" type="button" data-act="move" data-kind="release" data-ob="${esc(r.from.o.id)}" data-amount="${r.amount}" data-key="r:release:${esc(r.from.o.id)}:${state.rev}">Liberar</button>`));
     }
-    const acted = new Set([...p.pay, ...p.reserve].map(a => a.it));
-    for (const it of p.items) {
-      if (it.days > state.settings.payDays || it.short > 0 || acted.has(it) || it.future <= 0) continue;
-      out.push(`<div class="alert info"><p><strong>${esc(it.o.name)}</strong> ${whenText(it.days).toLowerCase()} y depende de ${T(it.future)} que aún no llegan. Regístralos en cuanto entren.</p></div>`);
+    const inPlan = new Set([...p.pay, ...p.reserve].map(a => a.it.o.id).concat(p.shorts.map(i => i.o.id)));
+    for (const n of notes) {
+      const x = `<button class="icon" type="button" data-act="dismiss" data-key="${esc(n.key)}" aria-label="Descartar">${ICON.x}</button>`;
+      if (n.kind === 'expected') {
+        out.push(`<div class="alert k-keep"><i class="dot"></i><p>¿Llegó <b>${esc(n.f.concept || 'tu ingreso')}</b>? ${S$(n.f.amount)}</p>
+          <button class="btn" type="button" data-act="fut-received" data-fid="${esc(n.f.id)}">Sí</button></div>`);
+      } else if (n.kind === 'due' && !inPlan.has(n.o.id)) {
+        out.push(`<div class="alert k-pay"><i class="dot"></i><p><b>${esc(n.o.name)}</b> · ${when(n.days, n.o.due).toLowerCase()} · ${S$(n.pending)}</p>${x}</div>`);
+      } else if (n.kind === 'backup') {
+        out.push(`<div class="alert k-rent"><i class="dot"></i><p>${n.days == null ? 'Aún no tienes respaldo' : `Último respaldo hace ${n.days} días`}</p>
+          <button class="btn" type="button" data-act="open-backup">Respaldar</button></div>`);
+      }
     }
-    for (const f of p.overdueFuture) {
-      out.push(`<div class="alert info"><p>¿Ya recibiste ${esc(f.concept || 'el ingreso confirmado')} (${T(f.amount)})? Estaba previsto para el ${dayLabel(f.date)} y ya no se proyecta.</p>
-        <button class="btn sm" type="button" data-act="fut-received" data-fid="${esc(f.id)}">Sí, registrarlo</button></div>`);
-    }
-    return out.length ? `<section class="alerts"><p class="label">Avisos</p>${out.join('')}</section>` : '';
+    return out.length ? `<section class="alerts" id="avisos"><p class="label">Avisos</p>${out.join('')}</section>` : '';
   }
 
   /* ---------- Paneles ---------- */
 
-  const ICON_X = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-  const ICON_BACK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>';
-  const head = (title, back) => `<div class="sh-top">${back ? `<button class="icon" type="button" data-act="back" aria-label="Volver">${ICON_BACK}</button>` : ''}
-    <h2>${title}</h2><button class="icon" type="button" data-act="close" aria-label="Cerrar">${ICON_X}</button></div>`;
+  const head = (title, back) => `<div class="sh-top">${back ? `<button class="icon" type="button" data-act="back" aria-label="Volver">${ICON.back}</button>` : ''}
+    <h2>${title}</h2><button class="icon" type="button" data-act="close" aria-label="Cerrar">${ICON.x}</button></div>`;
   const moneyField = (id, label, cents, opt) => `<label class="field"><span>${label}</span>
-    <span class="money"><input type="text" inputmode="decimal" autocomplete="off" id="${id}" name="${id}" value="${cents == null ? '' : Core.moneyInput(cents)}" placeholder="0.00"${opt && opt.readonly ? ' readonly' : ''}></span>
+    <span class="money"><input type="text" inputmode="decimal" autocomplete="off" id="${id}" name="${id}" value="${cents == null ? '' : Core.moneyInput(cents)}" placeholder="0"${opt && opt.readonly ? ' readonly' : ''}></span>
     ${opt && opt.help ? `<small>${opt.help}</small>` : ''}</label>`;
+  const seg = (name, opts, sel) => `<div class="seg">${opts.map(([v, t, k]) =>
+    `<label class="${k || ''}"><input type="radio" name="${name}" value="${v}"${String(v) === String(sel) ? ' checked' : ''}><span>${t}</span></label>`).join('')}</div>`;
 
   function openSheet(name, params) {
     cur = { name, params: params || {} };
@@ -241,95 +256,98 @@ const Store = (() => {
   sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
 
   const SHEETS = {
-    income() {
+    income(q) {
       return `${head('Registrar ingreso')}
         <form data-form="income" novalidate>
-          <label class="field"><span>Cantidad recibida</span>
-            <span class="money xl"><input type="text" inputmode="decimal" autocomplete="off" id="in-amount" name="amount" placeholder="0.00" data-focus></span></label>
-          <label class="field"><span>Concepto (opcional)</span>
-            <input type="text" id="in-concept" name="concept" maxlength="120" autocomplete="off" placeholder="Venta, pago de cliente, sueldo"></label>
-          <p class="cap">Se guarda con la fecha y hora de este momento: ${stamp(new Date().toISOString())}.</p>
+          <label class="field"><span>¿Cuánto recibiste?</span>
+            <span class="money xl"><input type="text" inputmode="decimal" autocomplete="off" id="in-amount" name="amount" placeholder="0" value="${q.amount ? Core.moneyInput(q.amount) : ''}" data-focus></span></label>
+          <label class="field"><span>Concepto</span>
+            <input type="text" id="in-concept" name="concept" maxlength="120" autocomplete="off" placeholder="Opcional"></label>
           <p class="err" role="alert"></p>
-          <button class="btn primary" type="submit">Guardar y ver recomendación</button>
+          <button class="btn primary" type="submit">Guardar</button>
         </form>`;
     },
 
     move(q) {
       const o = state.obligations.find(x => x.id === q.ob);
-      if (!o) return `${head('Movimiento')}<p class="none">Esa obligación ya no existe.</p>`;
+      if (!o) return `${head('Movimiento')}<p class="none">Ya no existe.</p>`;
       const acc = Core.account(state, today()), b = acc.by.get(o.id), free = Math.max(0, acc.free);
-      const title = { pay: 'Confirmar pago', reserve: 'Confirmar apartado', release: 'Liberar apartado' }[q.kind];
-      const cta = { pay: 'Ya pagué, registrar', reserve: 'Apartar este dinero', release: 'Liberar este dinero' }[q.kind];
+      const title = { pay: 'Pagar', reserve: 'Apartar', release: 'Liberar apartado' }[q.kind];
+      const cta = { pay: 'Ya pagué', reserve: 'Apartar', release: 'Liberar' }[q.kind];
+      const k = { pay: 'k-pay', reserve: 'k-res', release: 'k-ink' }[q.kind];
       let def = q.amount, info = '', fixed = false;
       if (q.kind === 'pay') {
         fixed = !o.partial;
         if (def == null) def = o.partial ? Math.min(b.pending, free + b.reserved) : b.pending;
-        info = `Pendiente ${T(b.pending)} · apartado ${T(b.reserved)} · disponible ${T(free)}.` +
-          (fixed ? ' No admite pagos parciales.' : o.min ? (Core.minRemaining(o, b) ? ` Mínimo ${T(Core.minRemaining(o, b))}.` : ' Mínimo de este vencimiento ya cubierto.') : '') +
-          ' Primero se usa lo apartado y el resto sale de tu disponible.';
+        const minR = Core.minRemaining(o, b);
+        info = `Debes ${S$(b.pending)}` + (b.reserved ? ` · apartado ${S$(b.reserved)}` : '') +
+          (fixed ? ' · pago completo' : o.min ? (minR ? ` · mínimo ${S$(minR)}` : ' · mínimo cubierto') : '');
       } else if (q.kind === 'reserve') {
         if (def == null) def = Math.min(Math.max(0, b.pending - b.reserved), free);
-        info = `Faltan ${T(Math.max(0, b.pending - b.reserved))} por apartar · disponible ${T(free)}. El dinero sigue en tu mano, pero deja de contar como disponible.`;
+        info = `Faltan ${S$(Math.max(0, b.pending - b.reserved))} · disponible ${S$(free)}`;
       } else {
         if (def == null) def = b.reserved;
-        info = `Apartado ${T(b.reserved)}. Al liberarlo vuelve a tu disponible.`;
+        info = `Apartado ${S$(b.reserved)}. Vuelve a tu disponible.`;
       }
       return `${head(title, !!q.back)}
         <form data-form="move" novalidate>
           <p class="headline">${esc(o.name)}</p>
-          ${q.kind === 'pay' && o.dest ? `<p class="cap">Destino: ${esc(o.dest)}</p>` : ''}
+          ${q.kind === 'pay' && o.dest ? `<p class="cap">${esc(o.dest)}</p>` : ''}
           ${moneyField('mv-amount', 'Cantidad', def, { readonly: fixed })}
           <p class="cap">${info}</p>
           <p class="err" role="alert"></p>
-          <button class="btn primary" type="submit">${cta}</button>
+          <button class="btn tint ${k}" type="submit">${cta}</button>
         </form>`;
     },
 
     config(q) {
       const tab = q.tab || 'ob';
-      const tabs = [['ob', 'Obligaciones'], ['in', 'Ingresos'], ['aj', 'Ajustes']].map(t =>
+      const tabs = [['ob', 'Pagos'], ['in', 'Ingresos'], ['aj', 'Ajustes']].map(t =>
         `<button type="button" role="tab" aria-selected="${t[0] === tab}" data-act="tab" data-tab="${t[0]}">${t[1]}</button>`).join('');
       return `${head('Configuración')}<div class="tabs" role="tablist">${tabs}</div>${{ ob: cfgOb, in: cfgIn, aj: cfgAj }[tab]()}`;
     },
 
     ob(q) {
       const o = q.id ? state.obligations.find(x => x.id === q.id) : null;
-      if (q.id && !o) return `${head('Obligación', true)}<p class="none">Esa obligación ya no existe.</p>`;
+      if (q.id && !o) return `${head('Pago', true)}<p class="none">Ya no existe.</p>`;
       const b = o ? Core.account(state, today()).by.get(o.id) : null;
-      const sev = o ? o.sev : 'alta', prio = o ? o.prio : 3;
-      const opt = (v, t, sel) => `<option value="${v}"${v === sel ? ' selected' : ''}>${t}</option>`;
-      return `${head(o ? 'Editar obligación' : 'Nueva obligación', true)}
+      const opt = (v, t, sel) => `<option value="${v}"${String(v) === String(sel) ? ' selected' : ''}>${t}</option>`;
+      return `${head(o ? 'Editar pago' : 'Nuevo pago', true)}
         <form data-form="ob" novalidate>
-          <label class="field"><span>Nombre</span><input type="text" id="ob-name" name="name" maxlength="80" autocomplete="off" value="${esc(o ? o.name : '')}" placeholder="Renta, luz, tarjeta"${o ? '' : ' data-focus'}></label>
+          <label class="field"><span>Nombre</span><input type="text" id="ob-name" name="name" maxlength="80" autocomplete="off" value="${esc(o ? o.name : '')}" placeholder="Renta, luz, corte de cabello"${o ? '' : ' data-focus'}></label>
           <div class="two">
-            ${moneyField('ob-amount', 'Monto total', o ? o.amount : null)}
+            ${moneyField('ob-amount', 'Monto', o ? o.amount : null)}
+            <label class="field"><span>Vence</span><input type="date" id="ob-due" name="due" value="${o ? o.due : Core.addDays(today(), 7)}"></label>
+          </div>
+          <fieldset class="field"><legend>Si no pago</legend>
+            ${seg('sev', [['critica', 'Crítico', 'k-pay'], ['alta', 'Grave', 'k-res'], ['media', 'Leve', 'k-rent'], ['baja', 'Nada', 'k-keep']], o ? o.sev : 'alta')}
+            <small>Crítico: corte, desalojo o embargo. Siempre va primero.</small></fieldset>
+          <div class="field k-rent">${moneyField('ob-ret', 'Rentabilidad: ¿cuánto te deja a futuro?', o && o.ret ? o.ret : null, { help: 'Ej.: pagar $100 de anuncio que te deja $3,000. Vacío si no deja dinero.' })}</div>
+          <fieldset class="field"><legend>Desarrollo personal</legend>
+            ${seg('dev', DEV_LABEL.map((t, i) => [i, i ? String(i) : '0', 'k-dev']), o ? o.dev : 0)}
+            <small>Cuánto te ayuda a ti: salud, imagen, estudio. Pesa un poco más que la rentabilidad.</small></fieldset>
+          <label class="check"><input type="checkbox" id="ob-partial" name="partial"${o && o.partial ? ' checked' : ''}> Acepta pagos parciales</label>
+          <div id="ob-min-wrap"${o && o.partial ? '' : ' hidden'}>${moneyField('ob-min', 'Pago mínimo', o && o.min ? o.min : null, { help: 'Vacío si no hay mínimo.' })}</div>
+          <details><summary>Más opciones</summary><div class="more">
             ${moneyField('ob-pending', 'Pendiente', b ? b.pending : null, { help: 'Vacío = todo el monto' })}
-          </div>
-          <label class="field"><span>Vence el</span><input type="date" id="ob-due" name="due" value="${o ? o.due : Core.addDays(today(), 7)}"></label>
-          <label class="field"><span>Si no pagas a tiempo</span><select id="ob-sev" name="sev">
-            ${opt('critica', 'Crítica: corte, desalojo, embargo', sev)}${opt('alta', 'Alta: recargos fuertes, historial', sev)}
-            ${opt('media', 'Media: recargo menor', sev)}${opt('baja', 'Baja: se puede negociar', sev)}</select>
-            <small>Pesa más que la prioridad manual.</small></label>
-          <div class="two">
-            <label class="field"><span>Prioridad manual</span><select id="ob-prio" name="prio">
-              ${[1, 2, 3, 4, 5].map(n => opt(String(n), n === 1 ? '1 · primero' : n === 5 ? '5 · al final' : String(n), String(prio))).join('')}</select></label>
-            <label class="field"><span>Estado</span><select id="ob-status" name="status">
-              ${opt('activa', 'Activa', o ? o.status : 'activa')}${opt('pausa', 'En pausa', o ? o.status : 'activa')}</select></label>
-          </div>
-          <label class="check"><input type="checkbox" id="ob-partial" name="partial"${o && o.partial ? ' checked' : ''}> Permite pagos parciales</label>
-          <div id="ob-min-wrap"${o && o.partial ? '' : ' hidden'}>${moneyField('ob-min', 'Pago mínimo', o && o.min ? o.min : null, { help: 'Lo que evita el recargo. Vacío si no hay mínimo.' })}</div>
-          <label class="field"><span>Destino del pago</span><input type="text" id="ob-dest" name="dest" maxlength="120" autocomplete="off" value="${esc(o ? o.dest : '')}" placeholder="Cuenta, tienda o persona"></label>
+            <div class="two">
+              <label class="field"><span>Prioridad</span><select id="ob-prio" name="prio">
+                ${[1, 2, 3, 4, 5].map(n => opt(n, n === 1 ? '1 · alta' : n === 5 ? '5 · baja' : n, o ? o.prio : 3)).join('')}</select></label>
+              <label class="field"><span>Estado</span><select id="ob-status" name="status">
+                ${opt('activa', 'Activo', o ? o.status : 'activa')}${opt('pausa', 'En pausa', o ? o.status : 'activa')}</select></label>
+            </div>
+            <label class="field"><span>Destino</span><input type="text" id="ob-dest" name="dest" maxlength="120" autocomplete="off" value="${esc(o ? o.dest : '')}" placeholder="Cuenta, tienda o persona"></label>
+          </div></details>
           <p class="err" role="alert"></p>
           <button class="btn primary" type="submit">Guardar</button>
         </form>
-        ${o ? `<p class="sub">Movimientos manuales</p>
-          <p class="cap">Pagado ${T(o.amount - b.pending)} de ${T(o.amount)} · apartado ${T(b.reserved)}.</p>
-          <div class="list"><div class="acts">
-            ${b.pending > 0 ? `<button class="btn sm" type="button" data-act="move" data-kind="pay" data-ob="${esc(o.id)}" data-back="1">Registrar pago</button>
+        ${o ? `<p class="sub">Pagado ${S$(o.amount - b.pending)} de ${S$(o.amount)}${b.reserved ? ` · apartado ${S$(b.reserved)}` : ''}</p>
+          <div class="acts">
+            ${b.pending > 0 ? `<button class="btn sm" type="button" data-act="move" data-kind="pay" data-ob="${esc(o.id)}" data-back="1">Pagar</button>
             <button class="btn sm" type="button" data-act="move" data-kind="reserve" data-ob="${esc(o.id)}" data-back="1">Apartar</button>` : ''}
             ${b.reserved > 0 ? `<button class="btn sm" type="button" data-act="move" data-kind="release" data-ob="${esc(o.id)}" data-back="1">Liberar</button>` : ''}
             <button class="btn sm danger" type="button" data-act="ob-delete" data-ob="${esc(o.id)}">Eliminar</button>
-          </div></div>` : ''}`;
+          </div>` : ''}`;
     },
 
     history() {
@@ -337,43 +355,42 @@ const Store = (() => {
       const rows = state.ledger.slice().reverse().map(e => {
         const off = acc.voided.has(e.id);
         let t = '', a = '', cls = '';
-        if (e.type === 'income') { t = 'Ingreso' + (e.concept ? ' · ' + esc(e.concept) : ''); a = '+' + T(e.amount); cls = 'plus'; }
-        else if (e.type === 'payment') { t = 'Pago · ' + esc(e.label || ''); a = '−' + T(e.amount); cls = 'minus'; }
-        else if (e.type === 'reserve') { t = 'Apartado · ' + esc(e.label || ''); a = T(e.amount); }
-        else if (e.type === 'release') { t = 'Liberado · ' + esc(e.label || ''); a = T(e.amount); }
+        if (e.type === 'income') { t = 'Ingreso' + (e.concept ? ' · ' + esc(e.concept) : ''); a = '+' + S$(e.amount); cls = 'plus'; }
+        else if (e.type === 'payment') { t = 'Pago · ' + esc(e.label || ''); a = '−' + S$(e.amount); cls = 'minus'; }
+        else if (e.type === 'reserve') { t = 'Apartado · ' + esc(e.label || ''); a = S$(e.amount); }
+        else if (e.type === 'release') { t = 'Liberado · ' + esc(e.label || ''); a = S$(e.amount); }
         else if (e.type === 'void') { t = 'Anulación' + (e.label ? ' · ' + esc(e.label) : ''); }
-        else { t = esc(e.concept || 'Ajuste'); a = (e.amount < 0 ? '' : '+') + T(e.amount); cls = e.amount < 0 ? 'minus' : 'plus'; }
-        const extra = e.type === 'payment' && e.fromReserve ? ` · ${T(e.fromReserve)} de lo apartado` : e.auto ? ' · automático' : '';
+        else { t = esc(e.concept || 'Ajuste'); a = (e.amount < 0 ? '' : '+') + S$(e.amount); cls = e.amount < 0 ? 'minus' : 'plus'; }
         const can = !off && e.type !== 'void' && e.type !== 'release';
         return `<li class="${off ? 'off' : ''}"><span class="t">${t}${off ? '<span class="chip">Anulado</span>' : ''}</span>
-          <span class="a ${off ? '' : cls}">${a}</span><span class="s">${stamp(e.ts)}${extra}</span>
+          <span class="a ${off ? '' : cls}">${a}</span><span class="s">${stamp(e.ts)}${e.auto ? ' · automático' : ''}</span>
           ${can ? `<span class="acts"><button class="link" type="button" data-act="void" data-ref="${esc(e.id)}">Anular</button></span>` : ''}</li>`;
       }).join('');
       return `${head('Movimientos')}
-        <p class="cap">Total en mano ${T(acc.cash)} · reservado ${T(acc.reservedTotal)} · disponible ${T(acc.free)}. Nada se borra: anular agrega un movimiento que cancela al original.</p>
+        <p class="cap">En mano ${S$(acc.cash)} · apartado ${S$(acc.reservedTotal)} · disponible ${S$(acc.free)}</p>
         <details><summary>Mi dinero real no coincide</summary>
           <form data-form="adjust" novalidate>
-            ${moneyField('adj-target', 'Dinero que tienes en realidad', acc.cash, { help: 'Se registra la diferencia como corrección, por ejemplo por gastos fuera de la app.' })}
+            ${moneyField('adj-target', '¿Cuánto tienes en realidad?', acc.cash, { help: 'Se registra la diferencia como corrección.' })}
             <p class="err" role="alert"></p>
-            <button class="btn" type="submit">Corregir saldo</button>
+            <button class="btn" type="submit">Corregir</button>
           </form></details>
-        ${rows ? `<ul class="list">${rows}</ul>` : '<p class="none">Aún no hay movimientos.</p>'}`;
+        ${rows ? `<ul class="list">${rows}</ul>` : '<p class="none">Sin movimientos.</p>'}`;
     },
 
     backup() {
       return `${head('Respaldo', true)}
         <div class="stack">
-          <p class="cap">Tus datos viven solo en este navegador. Guarda este texto en un lugar seguro para pasarlos a otro teléfono o recuperarlos.</p>
+          <p class="cap">Tus datos viven solo en este teléfono. Guarda una copia.</p>
           <textarea id="bk-out" readonly aria-label="Respaldo">${esc(JSON.stringify(state))}</textarea>
-          <div class="list"><div class="acts">
-            <button class="btn sm" type="button" data-act="bk-copy">Copiar respaldo</button>
+          <div class="acts">
+            <button class="btn sm" type="button" data-act="bk-copy">Copiar</button>
             ${HOSTED ? '<button class="btn sm" type="button" data-act="bk-download">Descargar archivo</button>' : ''}
-          </div></div>
+          </div>
           <p class="sub">Restaurar</p>
-          <label class="field"><span>Elige un archivo de respaldo</span><input type="file" id="bk-file" accept=".json,application/json,text/plain"></label>
-          <label class="field"><span>o pega aquí el texto</span><textarea id="bk-in" spellcheck="false" autocomplete="off"></textarea></label>
+          <label class="field"><span>Archivo de respaldo</span><input type="file" id="bk-file" accept=".json,application/json,text/plain"></label>
+          <label class="field"><span>o pega el texto</span><textarea id="bk-in" spellcheck="false" autocomplete="off"></textarea></label>
           <p class="err" role="alert"></p>
-          <button class="btn danger" type="button" data-act="bk-restore">Reemplazar mis datos con este respaldo</button>
+          <button class="btn danger" type="button" data-act="bk-restore">Reemplazar mis datos</button>
         </div>`;
     },
   };
@@ -382,70 +399,141 @@ const Store = (() => {
     const acc = Core.account(state, today()), day = today();
     const rows = state.obligations.slice().sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0)).map(o => {
       const b = acc.by.get(o.id), d = Core.diffDays(o.due, day);
-      const chip = b.pending <= 0 ? '<span class="chip ok">Pagada</span>' : o.status === 'pausa' ? '<span class="chip">En pausa</span>' : d < 0 ? '<span class="chip hot">Vencida</span>' : '';
+      const st = b.pending <= 0 ? '<span class="tag k-keep">Pagado</span>' : o.status === 'pausa' ? '<span class="tag">En pausa</span>'
+        : `<span class="tag${d <= 1 ? ' k-pay' : ''}">${when(d, o.due)}</span>`;
       return `<li><button class="rowb" type="button" data-act="ob-edit" data-ob="${esc(o.id)}">
-        <span class="t">${esc(o.name)}${chip}</span>
-        <span class="a">${T(b.pending)}${b.reserved > 0 ? `<small>apartado ${T(b.reserved)}</small>` : ''}</span>
-        <span class="s">${dayLabel(o.due)} · ${Core.SEV_LABEL[o.sev]} · prioridad ${o.prio}${o.partial ? ' · parciales' : ''}</span></button></li>`;
+        <span class="t">${esc(o.name)}</span><span class="a">${S$(b.pending)}${b.reserved > 0 ? `<small>apartado ${S$(b.reserved)}</small>` : ''}</span>
+        <span class="tags">${st}<span class="tag ${SEV_K[o.sev]}">${SEV_SHORT[o.sev]}</span>${impactTags(o).replace('<span class="tag k-pay">Crítica</span>', '')}</span></button></li>`;
     }).join('');
-    return `${rows ? `<ul class="list">${rows}</ul>` : '<p class="none">Sin obligaciones todavía.</p>'}
-      <button class="btn primary" type="button" data-act="ob-new">Nueva obligación</button>`;
+    return `${rows ? `<ul class="list">${rows}</ul>` : '<p class="none">Sin pagos todavía.</p>'}
+      <button class="btn primary" type="button" data-act="ob-new">Nuevo pago</button>`;
   }
 
   function cfgIn() {
     const acc = Core.account(state, today()), S = state.settings;
     const fut = state.future.slice().sort((a, b) => (a.date < b.date ? -1 : 1)).map(f => `<li>
-      <span class="t">${esc(f.concept || 'Ingreso confirmado')}${f.received ? '<span class="chip ok">Recibido</span>' : ''}</span>
-      <span class="a">${T(f.amount)}</span><span class="s">${dayLabel(f.date)}</span>
-      ${f.received ? '' : `<span class="acts"><button class="link" type="button" data-act="fut-received" data-fid="${esc(f.id)}">Ya lo recibí</button>
+      <span class="t">${esc(f.concept || 'Ingreso')}${f.received ? '<span class="chip k-keep">Recibido</span>' : ''}</span>
+      <span class="a">${S$(f.amount)}</span><span class="s">${dayLabel(f.date)}</span>
+      ${f.received ? '' : `<span class="acts"><button class="link" type="button" data-act="fut-received" data-fid="${esc(f.id)}">Ya llegó</button>
         <button class="link" type="button" data-act="fut-delete" data-fid="${esc(f.id)}">Quitar</button></span>`}</li>`).join('');
     return `<form data-form="settings" novalidate>
-        ${moneyField('st-opening', 'Saldo inicial', acc.opening, { help: 'El dinero real con el que empiezas.' })}
-        ${moneyField('st-safety', 'Reserva mínima de seguridad', S.safety, { help: 'Nunca se recomienda repartirla.' })}
-        ${moneyField('st-daily', 'Ingreso diario estimado', S.daily, { help: 'Solo sirve para proyectar. No cuenta como saldo hasta que lo registres.' })}
+        ${moneyField('st-daily', 'Ingreso diario esperado', S.daily, { help: 'Solo para proyectar y para preguntarte cada día.' })}
+        <div class="two">
+          ${moneyField('st-opening', 'Saldo inicial', acc.opening)}
+          ${moneyField('st-safety', 'Reserva de seguridad', S.safety)}
+        </div>
         <p class="err" role="alert"></p>
         <button class="btn primary" type="submit">Guardar</button>
       </form>
-      <p class="sub">Ingresos futuros confirmados</p>
-      ${fut ? `<ul class="list">${fut}</ul>` : '<p class="cap">Dinero que ya sabes que llegará en una fecha concreta.</p>'}
+      <p class="sub">Ingresos que van a llegar</p>
+      ${fut ? `<ul class="list">${fut}</ul>` : ''}
       <form data-form="future" novalidate>
-        <label class="field"><span>Concepto</span><input type="text" id="fu-concept" name="concept" maxlength="80" autocomplete="off" placeholder="Cobro, sueldo, depósito"></label>
         <div class="two">${moneyField('fu-amount', 'Cantidad', null)}
           <label class="field"><span>Llega el</span><input type="date" id="fu-date" name="date" value="${Core.addDays(today(), 1)}"></label></div>
+        <label class="field"><span>Concepto</span><input type="text" id="fu-concept" name="concept" maxlength="80" autocomplete="off" placeholder="Cobro, sueldo, depósito"></label>
         <p class="err" role="alert"></p>
-        <button class="btn" type="submit">Agregar ingreso futuro</button>
+        <button class="btn" type="submit">Agregar</button>
       </form>`;
   }
 
   function cfgAj() {
-    const S = state.settings;
+    const S = state.settings, N = S.notif;
     let zones = [];
     try { zones = Intl.supportedValuesOf('timeZone'); } catch (e) { zones = []; }
     if (!zones.includes(S.tz)) zones.unshift(S.tz);
-    return `<form data-form="rules" novalidate>
+    const hours = Array.from({ length: 24 }, (_, h) => `<option value="${h}"${h === N.hour ? ' selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('');
+    const tg = (id, on, title, sub, extra) => `<label class="toggle"><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}
+      <input class="sw" type="checkbox" role="switch" id="nt-${id}" data-notif="${id}"${on ? ' checked' : ''}>${extra || ''}</label>`;
+    const phone = Phone.status();
+    return `<p class="sub" style="border:0;padding-top:0">Avisos</p>
+      <div class="toggles">
+        ${tg('income', N.income, '¿Hoy recibiste tu ingreso?', S.daily ? `Te pregunto por ${S$(S.daily)} si no registraste nada` : 'Primero pon tu ingreso diario en Ingresos',
+          `<span class="opt">A partir de las <select id="nt-hour" data-notif-v="hour" aria-label="Hora">${hours}</select></span>`)}
+        ${tg('due', N.due, 'Pagos por vencer', null,
+          `<span class="opt"><select id="nt-days" data-notif-v="dueDays" aria-label="Días antes">${[0, 1, 2, 3, 5, 7].map(d => `<option value="${d}"${d === N.dueDays ? ' selected' : ''}>${d === 0 ? 'El mismo día' : d === 1 ? '1 día antes' : d + ' días antes'}</option>`).join('')}</select></span>`)}
+        ${tg('expected', N.expected, '¿Llegó un ingreso esperado?', 'El día que debía llegar')}
+        ${tg('backup', N.backup, 'Recordar respaldo', 'Cada 2 semanas')}
+        ${tg('phone', N.phone && phone.granted, 'En el teléfono', phone.note)}
+      </div>
+      ${N.phone && phone.granted ? '<button class="btn sm" type="button" data-act="phone-test">Probar notificación</button>' : ''}
+      <p class="sub">Reglas</p>
+      <form data-form="rules" novalidate>
         <div class="two">
           <label class="field"><span>Pagar si faltan</span><input type="number" inputmode="numeric" id="st-pay" name="payDays" min="0" max="30" value="${S.payDays}"><small>días o menos</small></label>
           <label class="field"><span>Apartar si faltan</span><input type="number" inputmode="numeric" id="st-hor" name="horizon" min="0" max="365" value="${S.horizon}"><small>días o menos</small></label>
         </div>
-        <label class="field"><span>Zona horaria</span><select id="st-tz" name="tz">${zones.map(z => `<option${z === S.tz ? ' selected' : ''}>${esc(z)}</option>`).join('')}</select>
-          <small>Define cuándo cambia el día para vencimientos y proyecciones.</small></label>
+        <label class="field"><span>Zona horaria</span><select id="st-tz" name="tz">${zones.map(z => `<option${z === S.tz ? ' selected' : ''}>${esc(z)}</option>`).join('')}</select></label>
         <p class="err" role="alert"></p>
         <button class="btn primary" type="submit">Guardar</button>
       </form>
       <details><summary>Cómo decide QUBO</summary><ol class="rules">
-        <li>Solo reparte dinero real: lo que tienes en mano, menos lo apartado, menos tu reserva de seguridad.</li>
-        <li>Ordena por la consecuencia del impago, luego por tu prioridad manual y luego por fecha.</li>
-        <li>Proyecta día por día tu ingreso diario y tus ingresos confirmados hasta cada vencimiento. Lo que ese futuro no alcanza a cubrir se aparta desde hoy.</li>
-        <li>Si algo no se puede cubrir a tiempo de ninguna forma, primero salva lo que vence antes y sí alcanza; el resto lo aparta para eso.</li>
-        <li>Lo que sobra se adelanta a los vencimientos cercanos y después a los saldos por encima del mínimo.</li>
-        <li>Marca PAGAR cuando falta poco para vencer y alcanza el mínimo exigido; si no, RESERVAR.</li>
+        <li>Solo reparte dinero real: en mano, menos apartado, menos tu reserva de seguridad.</li>
+        <li>Lo crítico (corte, desalojo, embargo) siempre va primero.</li>
+        <li>Lo demás se ordena por puntaje: consecuencia × 2.5 + desarrollo personal × 1.15 + rentabilidad × 1 + prioridad. El desarrollo personal pesa un poco más que la rentabilidad.</li>
+        <li>Rentabilidad: cuántas veces regresa lo que pagas. $100 que deja $3,000 vale 4.9 de 5; $800 que deja $1,500 vale 1.5.</li>
+        <li>Proyecta tus ingresos día por día; lo que no alcanza a cubrirse a tiempo se aparta desde hoy.</li>
+        <li>PAGAR cuando falta poco para vencer y alcanza; si no, RESERVAR.</li>
       </ol></details>
-      <p class="sub">Datos</p>
-      <div class="list"><div class="acts">
-        <button class="btn sm" type="button" data-act="open-backup">Respaldo y restauración</button>
+      <div class="acts">
+        <button class="btn sm" type="button" data-act="open-backup">Respaldo</button>
         <button class="btn sm danger" type="button" data-act="reset">Borrar todo</button>
-      </div></div>`;
+      </div>`;
   }
+
+  /* ---------- Notificaciones del teléfono ----------
+     Solo en la app instalada (versión publicada). Mientras la app está abierta o en segundo plano reciente se
+     revisa cada minuto; con la app cerrada, Android puede despertarla unas veces al día (sincronización periódica).
+     iPhone no despierta apps web cerradas sin un servidor de notificaciones. */
+  const Phone = (() => {
+    const can = HOSTED && 'Notification' in window && 'serviceWorker' in navigator && 'caches' in window;
+    const DATA = 'qubo-data';
+    async function cachePut(name, obj) { const c = await caches.open(DATA); await c.put(name, new Response(JSON.stringify(obj), { headers: { 'content-type': 'application/json' } })); }
+    async function cacheGet(name) { try { const r = await (await caches.open(DATA)).match(name); return r ? r.json() : null; } catch (e) { return null; } }
+    function schedule() {
+      const S = state.settings, day = today(), acc = Core.account(state, day);
+      return {
+        tz: S.tz, notif: S.notif, daily: S.daily, incomeDay: acc.incomeToday > 0 ? day : '', dismissed: state.dismissed,
+        dues: state.obligations.filter(o => o.status === 'activa' && acc.by.get(o.id).pending > 0)
+          .map(o => ({ key: `due:${o.id}:${o.due}`, name: o.name, due: o.due, pending: acc.by.get(o.id).pending })),
+        expected: state.future.filter(f => !f.received).map(f => ({ key: 'fi:' + f.id, concept: f.concept, amount: f.amount, date: f.date })),
+      };
+    }
+    let lastSched = '';
+    return {
+      get can() { return can; },
+      status() {
+        if (!can) return { granted: false, note: HOSTED ? 'Este navegador no las permite. Instala QUBO en tu pantalla de inicio.' : 'Disponible en la app instalada en tu teléfono.' };
+        if (Notification.permission === 'denied') return { granted: false, note: 'Bloqueadas. Actívalas en los ajustes del teléfono.' };
+        return { granted: Notification.permission === 'granted', note: 'Aunque no tengas QUBO abierto, cuando el teléfono lo permita' };
+      },
+      async enable() {
+        if (!can) return 'unsupported';
+        try { return await Notification.requestPermission(); } catch (e) { return 'denied'; }
+      },
+      // Guarda lo que el service worker necesita para avisar con la app cerrada y le pide revisar.
+      sync(notes) {
+        if (!can || !state.settings.notif.phone || Notification.permission !== 'granted') return;
+        const sched = schedule(), txt = JSON.stringify(sched);
+        if (txt !== lastSched) { lastSched = txt; cachePut('sched.json', sched).catch(() => {}); }
+        navigator.serviceWorker.ready.then(reg => {
+          if (reg.periodicSync && navigator.permissions) {
+            navigator.permissions.query({ name: 'periodic-background-sync' })
+              .then(p => { if (p.state === 'granted') return reg.periodicSync.register('qubo-avisos', { minInterval: 3 * 3600 * 1000 }); })
+              .catch(() => {});
+          }
+        }).catch(() => {});
+      },
+      check() {
+        if (!can || !state.settings.notif.phone || Notification.permission !== 'granted') return;
+        navigator.serviceWorker.ready.then(reg => reg.active && reg.active.postMessage({ type: 'qubo-check' })).catch(() => {});
+      },
+      async test() {
+        const reg = await navigator.serviceWorker.ready;
+        await reg.showNotification('QUBO', { body: 'Así te llegarán los avisos.', tag: 'qubo-prueba', icon: 'icon-192.png', badge: 'icon-192.png' });
+      },
+      cacheGet,
+    };
+  })();
 
   /* ---------- Avisos breves ---------- */
 
@@ -460,14 +548,20 @@ const Store = (() => {
   // Las acciones que destruyen piden un segundo toque (aquí no existen los diálogos del navegador).
   function armed(el) {
     if (el.dataset.armed) return true;
-    el.dataset.armed = '1'; el.dataset.label = el.textContent; el.textContent = 'Toca otra vez para confirmar';
+    el.dataset.armed = '1'; el.dataset.label = el.textContent; el.textContent = '¿Seguro? Toca otra vez';
     setTimeout(() => { if (el.isConnected && el.dataset.armed) { delete el.dataset.armed; el.textContent = el.dataset.label; } }, 3500);
     return false;
   }
-  const setErr = (form, msg) => { const e = $('.err', form); if (e) e.textContent = msg || ''; return false; };
+  const setErr = (form, msg) => { const e = $('.err', form) || (form.nextElementSibling && form.nextElementSibling.classList.contains('err') ? form.nextElementSibling : null); if (e) e.textContent = msg || ''; return false; };
   const cents = (form, name) => Core.parseMoney(form.elements[name].value);
   // Campo de dinero opcional: vacío vale el valor por omisión; inválido devuelve NaN.
   const centsOr = (form, name, fallback) => { const v = form.elements[name].value.trim(); if (!v) return fallback; const c = Core.parseMoney(v); return c == null ? NaN : c; };
+  // El id viene de quien llama: el mismo toque repetido no registra dos ingresos.
+  function saveIncome(amount, concept, id) {
+    const res = commit((s, day, ts) => Core.ops.income(s, { id, amount, concept, ts }));
+    if (res.ok) toast(`Ingreso de ${S$(amount)} guardado`, () => undoEntry(id));
+    return res.dup ? { ok: true } : res;
+  }
 
   /* ---------- Acciones ---------- */
 
@@ -484,8 +578,14 @@ const Store = (() => {
     },
     'refresh'() {
       state = Core.normalize(Store.read()) || state;
-      render(); window.scrollTo({ top: 0, behavior: 'smooth' });
-      toast(`Estado actualizado · ${clock()}`);
+      askOther = false; render(); window.scrollTo({ top: 0, behavior: 'smooth' });
+      toast('Estado al día');
+    },
+    'ask-yes'(el) { askOther = false; saveIncome(Number(el.dataset.amount), 'Ingreso del día', `ask:${el.dataset.key}:${el.dataset.rev}`); },
+    'ask-other'() { askOther = true; render(); const i = $('#ask-amount'); if (i) i.focus(); },
+    'dismiss'(el) {
+      askOther = false;
+      commit((s, day) => Core.ops.dismiss(s, { key: el.dataset.key }, day));
     },
     'move'(el) {
       openSheet('move', { kind: el.dataset.kind, ob: el.dataset.ob, id: el.dataset.key || Core.uid(),
@@ -497,13 +597,13 @@ const Store = (() => {
       if (!armed(el)) return;
       const res = commit((s, day, ts) => Core.ops.deleteObligation(s, { id: Core.uid(), ob: el.dataset.ob, ts }, day));
       openSheet('config', { tab: 'ob' });
-      toast(res.ok ? 'Obligación eliminada' : res.msg);
+      toast(res.ok ? 'Eliminado' : res.msg);
     },
     'fut-received'(el) {
       const fid = el.dataset.fid;
       const res = commit((s, day, ts) => Core.ops.receiveFuture(s, { fid, ts }));
       if (cur) drawSheet();
-      toast(res.ok ? 'Ingreso registrado en tu saldo' : res.msg, res.ok ? () => { undoEntry(res.id); if (cur) drawSheet(); } : null);
+      toast(res.ok ? 'Ingreso sumado a tu saldo' : res.msg, res.ok ? () => { undoEntry(res.id); if (cur) drawSheet(); } : null);
     },
     'fut-delete'(el) {
       if (!armed(el)) return;
@@ -513,7 +613,7 @@ const Store = (() => {
     'void'(el) {
       if (!armed(el)) return;
       const res = undoEntry(el.dataset.ref);
-      drawSheet(); toast(res.ok ? 'Movimiento anulado' : res.msg);
+      drawSheet(); toast(res.ok ? 'Anulado' : res.msg);
     },
     'undo'() { const fn = undoFn; undoFn = null; toastEl.hidden = true; if (fn) { fn(); toast('Deshecho'); } },
     'demo-clear'(el) {
@@ -527,10 +627,12 @@ const Store = (() => {
       Store.write(Object.assign(Core.blank(state.settings.tz), { rev: state.rev + 1 }));
       state = Core.normalize(Store.read()); render(); closeSheet(); toast('Datos borrados');
     },
+    'phone-test'() { Phone.test().then(() => toast('Notificación enviada'), () => toast('No se pudo mostrar')); },
     'bk-copy'() {
       const ta = $('#bk-out', sheet);
-      const fallback = () => { ta.focus(); ta.select(); toast('Texto seleccionado: cópialo con el menú del teléfono'); };
-      try { navigator.clipboard.writeText(ta.value).then(() => toast('Respaldo copiado'), fallback); } catch (e) { fallback(); }
+      const done = () => { commit((s, day, ts) => Core.ops.markBackup(s, { ts })); toast('Respaldo copiado'); };
+      const fallback = () => { ta.focus(); ta.select(); toast('Texto seleccionado: cópialo'); };
+      try { navigator.clipboard.writeText(ta.value).then(done, fallback); } catch (e) { fallback(); }
     },
     /*SOLO-HOSTINGER*/
     'bk-download'() {
@@ -539,13 +641,14 @@ const Store = (() => {
       a.download = `qubo-respaldo-${today()}.json`;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      commit((s, day, ts) => Core.ops.markBackup(s, { ts }));
     },
     /*FIN-SOLO-HOSTINGER*/
     'bk-restore'(el) {
       const box = el.closest('.stack');
       let parsed = null;
       try { parsed = Core.normalize(JSON.parse($('#bk-in', sheet).value)); } catch (e) { parsed = null; }
-      if (!parsed) return setErr(box, 'Ese texto no es un respaldo válido de QUBO.');
+      if (!parsed) return setErr(box, 'Ese texto no es un respaldo de QUBO.');
       setErr(box, '');
       if (!armed(el)) return;
       parsed.rev = Math.max(parsed.rev, state.rev) + 1;
@@ -558,13 +661,16 @@ const Store = (() => {
     income(f) {
       const amount = cents(f, 'amount');
       if (amount == null || amount <= 0) return setErr(f, 'Escribe la cantidad, por ejemplo 1250.50');
-      const id = cur.params.id;
-      flash = amount;
-      const res = commit((s, day, ts) => Core.ops.income(s, { id, amount, concept: f.elements.concept.value, ts }));
-      if (!res.ok && !res.dup) { flash = null; return setErr(f, res.msg); }
+      const res = saveIncome(amount, f.elements.concept.value, cur.params.id);
+      if (!res.ok) return setErr(f, res.msg);
       closeSheet();
-      if (res.ok) toast(`Ingreso de ${T(amount)} guardado`, () => undoEntry(id));
       const el = $('#plan'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    },
+    ask(f) {
+      const amount = cents(f, 'amount');
+      if (amount == null || amount <= 0) return setErr(f, 'Escribe la cantidad.');
+      askOther = false;
+      saveIncome(amount, 'Ingreso del día', `ask:in:${today()}:otra:${state.rev}`);
     },
     move(f) {
       const q = cur.params, amount = cents(f, 'mv-amount');
@@ -572,25 +678,27 @@ const Store = (() => {
       const res = commit((s, day, ts) => Core.ops[q.kind](s, { id: q.id, ob: q.ob, amount, ts }, day));
       if (!res.ok && !res.dup) return setErr(f, res.msg);
       if (q.back) openSheet('ob', { id: q.ob, entry: Core.uid() }); else closeSheet();
-      const done = { pay: 'Pago registrado', reserve: 'Dinero apartado', release: 'Apartado liberado' }[q.kind];
-      if (res.ok) toast(`${done}: ${T(amount)}`, q.kind === 'release' ? null : () => { undoEntry(q.id); if (cur) drawSheet(); });
+      const done = { pay: 'Pagado', reserve: 'Apartado', release: 'Liberado' }[q.kind];
+      if (res.ok) toast(`${done}: ${S$(amount)}`, q.kind === 'release' ? null : () => { undoEntry(q.id); if (cur) drawSheet(); });
     },
     ob(f) {
       const q = cur.params, E = f.elements;
       // Si no tocaste "Pendiente" al editar, se recalcula a partir del monto y de lo ya pagado.
       const pEl = E['ob-pending'], untouched = q.id && pEl.value === pEl.defaultValue;
-      const amount = cents(f, 'ob-amount'), pending = untouched ? null : centsOr(f, 'ob-pending', null), min = centsOr(f, 'ob-min', 0);
-      if (amount == null) return setErr(f, 'Escribe el monto total.');
-      if (Number.isNaN(pending) || Number.isNaN(min)) return setErr(f, 'Revisa los montos: usa números como 1250.50');
+      const amount = cents(f, 'ob-amount'), pending = untouched ? null : centsOr(f, 'ob-pending', null);
+      const min = centsOr(f, 'ob-min', 0), ret = centsOr(f, 'ob-ret', 0);
+      if (amount == null) return setErr(f, 'Escribe el monto.');
+      if ([pending, min, ret].some(Number.isNaN)) return setErr(f, 'Revisa los montos: usa números como 1250.50');
       const res = commit((s, day, ts) => Core.ops.saveObligation(s, {
         id: q.id, newId: q.newId, entry: q.entry, ts, name: E.name.value, amount, pending, due: E.due.value, sev: E.sev.value,
-        prio: Number(E.prio.value), partial: E.partial.checked, min, dest: E.dest.value, status: E.status.value }, day));
+        prio: Number(E.prio.value), partial: E.partial.checked, min, dest: E.dest.value, status: E.status.value,
+        ret, dev: Number(E.dev.value) }, day));
       if (!res.ok && !res.dup) return setErr(f, res.msg);
-      openSheet('config', { tab: 'ob' }); toast('Obligación guardada');
+      openSheet('config', { tab: 'ob' }); toast('Guardado');
     },
     settings(f) {
       const S = state.settings, opening = cents(f, 'st-opening'), safety = cents(f, 'st-safety'), daily = cents(f, 'st-daily');
-      if (opening == null || safety == null || daily == null) return setErr(f, 'Revisa los montos: usa números como 1250.50 (cero si no aplica).');
+      if (opening == null || safety == null || daily == null) return setErr(f, 'Revisa los montos (0 si no aplica).');
       const res = commit((s, day, ts) => Core.ops.saveSettings(s, { id: Core.uid(), ts, opening, safety, daily, payDays: S.payDays, horizon: S.horizon, tz: S.tz }, day));
       if (!res.ok) return setErr(f, res.msg);
       drawSheet(); toast('Guardado');
@@ -607,16 +715,31 @@ const Store = (() => {
       if (amount == null || amount <= 0) return setErr(f, 'Escribe la cantidad.');
       const res = commit((s, day) => Core.ops.addFuture(s, { id: Core.uid(), amount, date: f.elements.date.value, concept: f.elements.concept.value }, day));
       if (!res.ok) return setErr(f, res.msg);
-      drawSheet(); toast('Ingreso futuro agregado');
+      drawSheet(); toast('Agregado');
     },
     adjust(f) {
       const target = cents(f, 'adj-target');
-      if (target == null) return setErr(f, 'Escribe cuánto dinero tienes en realidad.');
+      if (target == null) return setErr(f, 'Escribe cuánto tienes.');
       const res = commit((s, day, ts) => Core.ops.adjustCash(s, { id: Core.uid(), target, ts }, day));
       if (!res.ok) return setErr(f, res.msg);
       drawSheet(); toast('Saldo corregido');
     },
   };
+
+  async function setNotif(el) {
+    const k = el.dataset.notif;
+    if (k === 'phone' && el.checked) {
+      const p = await Phone.enable();
+      if (p !== 'granted') {
+        el.checked = false;
+        toast(p === 'unsupported' ? 'Instala QUBO en tu pantalla de inicio para activarlas' : 'Permiso negado en el teléfono');
+        return;
+      }
+    }
+    commit(s => Core.ops.saveNotif(s, { [k]: el.checked }));
+    drawSheet(); toast(el.checked ? 'Aviso activado' : 'Aviso desactivado');
+    if (k === 'phone' && el.checked) Phone.test().catch(() => {});
+  }
 
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-act]');
@@ -630,11 +753,14 @@ const Store = (() => {
     try { h(f); } finally { delete f.dataset.busy; }
   });
   document.addEventListener('change', e => {
-    if (e.target.id === 'ob-partial') $('#ob-min-wrap', sheet).hidden = !e.target.checked;
-    if (e.target.id === 'bk-file' && e.target.files[0]) {
+    const t = e.target;
+    if (t.id === 'ob-partial') $('#ob-min-wrap', sheet).hidden = !t.checked;
+    if (t.dataset.notif) setNotif(t);
+    if (t.dataset.notifV) { commit(s => Core.ops.saveNotif(s, { [t.dataset.notifV]: Number(t.value) })); drawSheet(); toast('Guardado'); }
+    if (t.id === 'bk-file' && t.files[0]) {
       const r = new FileReader();
       r.onload = () => { const ta = $('#bk-in', sheet); if (ta) ta.value = String(r.result || ''); };
-      r.readAsText(e.target.files[0]);
+      r.readAsText(t.files[0]);
     }
   });
 
@@ -643,12 +769,31 @@ const Store = (() => {
   const resync = () => { state = Core.normalize(Store.read()) || state; render(); };
   Store.onExternalChange(() => { resync(); if (cur && (cur.name === 'config' || cur.name === 'history')) drawSheet(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && !cur) resync(); });
-  // Al cambiar el día en tu zona horaria, vencimientos y proyecciones se recalculan solos.
-  setInterval(() => { if (lastPlan && today() !== lastPlan.today && !cur) render(); }, 30000);
+  // Cada minuto: si cambió el día o llegó la hora de un aviso, se vuelve a dibujar; en segundo plano, el teléfono avisa.
+  let lastKeys = '';
+  setInterval(() => {
+    const keys = Core.notices(state, new Date()).map(n => n.key).join();
+    if (lastPlan && (today() !== lastPlan.today || keys !== lastKeys) && !cur && !askOther) render();
+    lastKeys = keys;
+    if (document.hidden) Phone.check();
+  }, 60000);
+
+  // Al tocar una notificación se abre la app en la acción correspondiente.
+  function route() {
+    const h = location.hash.replace('#', '');
+    if (!h) return;
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* sin historial */ }
+    if (h === 'ingreso') openSheet('income', { id: Core.uid(), amount: state.settings.daily || null });
+    else if (h === 'avisos' || h === 'pagos') { const el = $(h === 'pagos' ? '#plan' : '#avisos'); if (el) el.scrollIntoView({ block: 'start' }); }
+  }
+  window.addEventListener('hashchange', route);
 
   if (HOSTED && 'serviceWorker' in navigator && location.protocol === 'https:') {
     window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+    navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'qubo-open') { location.hash = e.data.hash; } });
   }
 
   render();
+  lastKeys = Core.notices(state, new Date()).map(n => n.key).join();
+  route();
 })();

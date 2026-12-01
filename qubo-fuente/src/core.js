@@ -10,6 +10,10 @@ const Core = (() => {
   const DAY = 86400000;
   const SEV = { critica: 4, alta: 3, media: 2, baja: 1 };
   const SEV_LABEL = { critica: 'Crítica', alta: 'Alta', media: 'Media', baja: 'Baja' };
+  // Pesos del puntaje de importancia. El desarrollo personal pesa un poco más que la rentabilidad (1.15 contra 1),
+  // y la consecuencia del impago pesa más que ambos por punto.
+  const W = { sev: 2.5, dev: 1.15, rent: 1, prio: 0.5 };
+  const NOTIF = { income: true, hour: 19, due: true, dueDays: 1, expected: true, backup: true, phone: false };
   const isInt = Number.isSafeInteger;
 
   /* ---------- Dinero: siempre enteros en centavos ---------- */
@@ -82,8 +86,8 @@ const Core = (() => {
   function blank(tz) {
     return {
       app: 'qubo', v: 1, rev: 0, demo: false,
-      settings: { tz: validTz(tz) ? tz : localTz(), daily: 0, safety: 0, payDays: 3, horizon: 15 },
-      obligations: [], future: [], ledger: [],
+      settings: { tz: validTz(tz) ? tz : localTz(), daily: 0, safety: 0, payDays: 3, horizon: 15, notif: Object.assign({}, NOTIF) },
+      obligations: [], future: [], ledger: [], lastBackup: '', dismissed: {},
     };
   }
 
@@ -102,6 +106,14 @@ const Core = (() => {
     if (nn(st.payDays) && st.payDays <= 30) out.settings.payDays = st.payDays;
     if (nn(st.horizon) && st.horizon <= 365) out.settings.horizon = st.horizon;
     const str = (v, max) => typeof v === 'string' && v.length <= max;
+    const nt = st.notif && typeof st.notif === 'object' ? st.notif : {};
+    for (const k of ['income', 'due', 'expected', 'backup', 'phone']) if (typeof nt[k] === 'boolean') out.settings.notif[k] = nt[k];
+    if (nn(nt.hour) && nt.hour <= 23) out.settings.notif.hour = nt.hour;
+    if (nn(nt.dueDays) && nt.dueDays <= 7) out.settings.notif.dueDays = nt.dueDays;
+    if (str(raw.lastBackup, 40) && !Number.isNaN(Date.parse(raw.lastBackup))) out.lastBackup = raw.lastBackup;
+    if (raw.dismissed && typeof raw.dismissed === 'object') {
+      for (const k of Object.keys(raw.dismissed).slice(0, 400)) if (str(k, 200) && isDay(raw.dismissed[k])) out.dismissed[k] = raw.dismissed[k];
+    }
     const ids = new Set();
 
     for (const o of Array.isArray(raw.obligations) ? raw.obligations : []) {
@@ -116,6 +128,8 @@ const Core = (() => {
         partial: o.partial === true, min: nn(o.min) ? Math.min(o.min, o.amount) : 0,
         dest: str(o.dest, 120) ? o.dest : '', status: o.status === 'pausa' ? 'pausa' : 'activa',
         created: str(o.created, 40) ? o.created : '',
+        ret: nn(o.ret) && o.ret <= 1e13 ? o.ret : 0,
+        dev: isInt(o.dev) && o.dev >= 0 && o.dev <= 5 ? o.dev : 0,
       });
     }
     const fids = new Set();
@@ -193,18 +207,34 @@ const Core = (() => {
     return o.min > 0 ? Math.min(Math.max(0, o.min - b.paidDue), b.pending) : 0;
   }
 
+  /* ---------- Impacto: consecuencia, desarrollo personal y rentabilidad ---------- */
+
+  // Rentabilidad: cuántas veces regresa lo pagado, en escala 0–5 (logarítmica).
+  // Ej.: pagar 100 que deja 3,000 → 30 veces → 4.95. Pagar 800 que deja 1,500 → 1.9 veces → 1.52.
+  function rentScore(o) {
+    if (!o.ret) return 0;
+    return Math.min(5, Math.log2(1 + o.ret / o.amount));
+  }
+  function impact(o) {
+    const rent = rentScore(o), dev = o.dev || 0;
+    const score = W.sev * SEV[o.sev] + W.dev * dev + W.rent * rent + W.prio * (3 - o.prio);
+    return { rent, dev, score: Math.round(score * 100) / 100, ratio: o.ret ? o.ret / o.amount : 0 };
+  }
+
   /* ---------- Motor de priorización ---------- */
 
   /*
     Reglas, en orden:
     1. Solo se reparte dinero disponible real (en mano − reservado) por encima de la reserva de seguridad.
-    2. Importancia = consecuencia del impago → prioridad manual → fecha. La consecuencia manda sobre el orden manual.
+    2. Importancia: lo crítico (corte, desalojo, embargo) siempre va primero. El resto se ordena por puntaje:
+       2.5 × consecuencia (1–4) + 1.15 × desarrollo personal (0–5) + 1 × rentabilidad (0–5) + 0.5 × (3 − prioridad manual).
+       Empates: lo que vence antes.
     3. Cada obligación se intenta cubrir con el ingreso proyectado MÁS TARDÍO que llegue antes de su vencimiento;
        solo lo que el futuro no cubre reclama dinero de hoy ("protegido").
     4. Si una obligación no se puede cubrir a tiempo ni con lo proyectado, primero se salvan las que vencen
        antes y sí se pueden cubrir completas; lo demás se aparta para ella.
     5. Lo que sobra se adelanta a los vencimientos cercanos (dentro del horizonte), del más próximo al más lejano.
-    6. Lo que queda después va a los saldos por encima del mínimo (p. ej. el resto de una tarjeta).
+    6. Lo que queda después va a los saldos por encima del mínimo (p. ej. el resto de una tarjeta), por importancia.
     7. PAGAR si vence dentro de la ventana de pago y alcanza el mínimo exigido; si no, RESERVAR.
   */
   function plan(state, now) {
@@ -226,14 +256,14 @@ const Core = (() => {
       const minEff = minRemaining(o, b);
       const base = o.partial && o.min > 0 ? minEff : b.pending;
       items.push({
-        o, pending: b.pending, reserved, days: diffDays(o.due, today), minEff, threshold: minEff > 0,
+        o, imp: impact(o), pending: b.pending, reserved, days: diffDays(o.due, today), minEff, threshold: minEff > 0,
         needA: Math.max(0, base - reserved),
         needB: Math.max(0, (b.pending - base) - Math.max(0, reserved - base)),
         protectedNow: 0, accel: 0, extra: 0, future: 0, short: 0, lateDate: null, now: 0, done: false,
       });
     }
     items.sort((x, y) =>
-      SEV[y.o.sev] - SEV[x.o.sev] || x.o.prio - y.o.prio || x.days - y.days ||
+      (y.o.sev === 'critica') - (x.o.sev === 'critica') || y.imp.score - x.imp.score || x.days - y.days ||
       (x.o.created < y.o.created ? -1 : x.o.created > y.o.created ? 1 : 0) || (x.o.id < y.o.id ? -1 : 1));
     items.forEach((it, i) => { it.rank = i; });
 
@@ -304,8 +334,8 @@ const Core = (() => {
       if (pool <= 0) break;
       const k = Math.min(pool, it.future); pool -= k; it.accel += k; it.future -= k;
     }
-    // Paso C · saldos por encima del mínimo.
-    for (const it of near) {
+    // Paso C · saldos por encima del mínimo, del más importante al menos.
+    for (const it of near.slice().sort((x, y) => x.rank - y.rank)) {
       if (pool <= 0) break;
       const k = Math.min(pool, it.needB); pool -= k; it.extra += k;
     }
@@ -475,6 +505,10 @@ const Core = (() => {
       if (!(isInt(d.prio) && d.prio >= 1 && d.prio <= 5)) return fail('Prioridad: del 1 al 5.');
       const min = d.partial ? d.min : 0;
       if (!(isInt(min) && min >= 0 && min <= d.amount)) return fail('El mínimo no puede superar el monto.');
+      if (d.ret == null) d.ret = 0;
+      if (d.dev == null) d.dev = 0;
+      if (!(isInt(d.ret) && d.ret >= 0 && d.ret <= 1e13)) return fail('Revisa la rentabilidad.');
+      if (!(isInt(d.dev) && d.dev >= 0 && d.dev <= 5)) return fail('Desarrollo personal: del 0 al 5.');
       let o = d.id ? s.obligations.find(x => x.id === d.id) : null;
       if (d.id && !o) return fail('Esa obligación ya no existe.');
       const paid = o ? account(s, today).by.get(o.id).paid : 0;
@@ -490,6 +524,7 @@ const Core = (() => {
       Object.assign(o, {
         name, amount: d.amount, paidBefore: d.amount - paid - pending, due: d.due, sev: d.sev, prio: d.prio,
         partial: d.partial === true, min, dest: text(d.dest, 120), status: d.status === 'pausa' ? 'pausa' : 'activa',
+        ret: d.ret, dev: d.dev,
       });
       const b = account(s, today).by.get(o.id);
       const excess = o.status === 'pausa' ? b.reserved : b.reserved - b.pending;
@@ -520,6 +555,22 @@ const Core = (() => {
       s.future = s.future.filter(x => x.id !== fid);
       return { ok: true };
     },
+    dismiss(s, { key }, today) {
+      if (typeof key !== 'string' || !key || key.length > 200) return fail('Aviso no válido.');
+      for (const k of Object.keys(s.dismissed)) if (diffDays(today, s.dismissed[k]) > 60) delete s.dismissed[k];
+      s.dismissed[key] = today;
+      return { ok: true };
+    },
+    markBackup(s, { ts }) { s.lastBackup = ts; return { ok: true }; },
+    saveNotif(s, d) {
+      const n = Object.assign({}, s.settings.notif);
+      for (const k of ['income', 'due', 'expected', 'backup', 'phone']) if (typeof d[k] === 'boolean') n[k] = d[k];
+      if (d.hour != null) { if (!(isInt(d.hour) && d.hour >= 0 && d.hour <= 23)) return fail('Hora no válida.'); n.hour = d.hour; }
+      if (d.dueDays != null) { if (!(isInt(d.dueDays) && d.dueDays >= 0 && d.dueDays <= 7)) return fail('Días: del 0 al 7.'); n.dueDays = d.dueDays; }
+      s.settings.notif = n;
+      return { ok: true };
+    },
+
     // Al llegar, el ingreso confirmado pasa al saldo real una sola vez y deja de proyectarse.
     receiveFuture(s, { fid, ts }) {
       const f = s.future.find(x => x.id === fid);
@@ -532,6 +583,43 @@ const Core = (() => {
     },
   };
 
+  /* ---------- Avisos ---------- */
+
+  const hourFmt = new Map();
+  function hourIn(tz, date) {
+    let f = hourFmt.get(tz);
+    if (!f) { f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: '2-digit', hourCycle: 'h23' }); hourFmt.set(tz, f); }
+    const h = f.formatToParts(date).find(x => x.type === 'hour');
+    return Number(h ? h.value : 0) % 24;
+  }
+
+  // Lista de avisos activos. Pura: la usan la pantalla y las notificaciones del teléfono.
+  function notices(state, now) {
+    const S = state.settings, N = S.notif, today = dayIn(S.tz, now), acc = account(state, today), out = [];
+    const off = k => state.dismissed[k] === today || (k.startsWith('due:') && k in state.dismissed);
+    const kIn = 'in:' + today;
+    if (N.income && S.daily > 0 && hourIn(S.tz, now) >= N.hour && acc.incomeToday === 0 && !off(kIn)) {
+      out.push({ key: kIn, kind: 'income', amount: S.daily });
+    }
+    if (N.expected) {
+      for (const f of state.future) {
+        if (!f.received && f.date <= today && !off('fi:' + f.id)) out.push({ key: 'fi:' + f.id, kind: 'expected', f, days: diffDays(f.date, today) });
+      }
+    }
+    if (N.due) {
+      for (const o of state.obligations) {
+        const b = acc.by.get(o.id), days = diffDays(o.due, today), key = `due:${o.id}:${o.due}`;
+        if (o.status === 'activa' && b.pending > 0 && days <= N.dueDays && !off(key)) out.push({ key, kind: 'due', o, pending: b.pending, days });
+      }
+    }
+    const kBk = 'bk:' + today;
+    if (N.backup && state.ledger.length >= 5 && !off(kBk)) {
+      const last = state.lastBackup ? dayIn(S.tz, new Date(state.lastBackup)) : null;
+      if (!last || diffDays(today, last) >= 14) out.push({ key: kBk, kind: 'backup', days: last ? diffDays(today, last) : null });
+    }
+    return out;
+  }
+
   /* ---------- Datos de ejemplo (fechas relativas a hoy) ---------- */
 
   function demo(now, tz) {
@@ -540,12 +628,14 @@ const Core = (() => {
     s.demo = true;
     Object.assign(s.settings, { daily: 90000, safety: 50000 });
     const ob = (id, name, amount, days, sev, prio, extra) => s.obligations.push(Object.assign(
-      { id, name, amount, paidBefore: 0, due: addDays(today, days), sev, prio, partial: false, min: 0, dest: '', status: 'activa', created: ts + id }, extra));
+      { id, name, amount, paidBefore: 0, due: addDays(today, days), sev, prio, partial: false, min: 0, dest: '', status: 'activa', created: ts + id, ret: 0, dev: 0 }, extra));
     ob('ej-luz', 'Luz', 78000, 2, 'alta', 2, { dest: 'Recibo en línea o tienda' });
     ob('ej-renta', 'Renta', 650000, 6, 'critica', 1, { dest: 'Transferencia al arrendador' });
     ob('ej-tarjeta', 'Tarjeta de crédito', 1240000, 9, 'alta', 2, { partial: true, min: 124000, dest: 'App del banco' });
-    ob('ej-internet', 'Internet', 38900, 12, 'media', 3, { dest: 'Cargo en línea' });
-    ob('ej-prestamo', 'Préstamo de un familiar', 200000, 20, 'baja', 4, { partial: true, dest: 'En efectivo' });
+    ob('ej-internet', 'Internet', 38900, 12, 'media', 3, { dest: 'Cargo en línea', ret: 150000 });
+    ob('ej-anuncio', 'Anuncio en redes', 10000, 3, 'baja', 3, { ret: 300000 });
+    ob('ej-corte', 'Corte de cabello', 15000, 4, 'baja', 3, { dev: 4 });
+    ob('ej-chocho', 'Pago a Chocho', 80000, 5, 'media', 3, { ret: 150000 });
     s.future.push({ id: 'ej-cobro', amount: 400000, date: addDays(today, 4), concept: 'Cobro pendiente', received: false });
     s.ledger.push({ id: 'ej-inicial', ts, type: 'opening', amount: 320000, concept: 'Saldo inicial' });
     return s;
@@ -553,7 +643,7 @@ const Core = (() => {
 
   return {
     SEV, SEV_LABEL, parseMoney, money, moneyParts, moneyInput, dayIn, validTz, localTz, isDay, addDays, diffDays,
-    uid, blank, normalize, account, minRemaining, plan, ops, demo,
+    uid, blank, normalize, account, minRemaining, impact, W, plan, ops, demo, notices, hourIn,
   };
 })();
 

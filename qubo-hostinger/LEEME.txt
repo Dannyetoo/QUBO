@@ -71,28 +71,37 @@ Movimientos (icono de lista)
 
 CÓMO DECIDE
 
-1. Solo reparte dinero real: total en mano, menos lo reservado, menos tu
-   reserva de seguridad. El ingreso diario estimado nunca cuenta como saldo.
-2. Ordena por la consecuencia del impago, luego por tu prioridad manual y
-   luego por fecha.
-3. Proyecta día por día el ingreso diario y los ingresos confirmados hasta
-   cada vencimiento. Lo que ese futuro no alcanza a cubrir se aparta desde hoy.
-   Lo que ya registraste hoy se descuenta de la proyección de hoy.
-4. Si algo no se puede cubrir a tiempo de ninguna forma, primero salva lo que
-   vence antes y sí alcanza; el resto lo aparta para eso y te avisa cuánto
-   falta y hacia qué fecha se completaría.
-5. Lo que sobra se adelanta a los vencimientos cercanos y después a los saldos
-   por encima del mínimo (por ejemplo, el resto de una tarjeta).
-6. Marca PAGAR cuando falta poco para vencer y alcanza el mínimo exigido; si
-   no alcanza, RESERVAR. Una obligación sin pagos parciales nunca se recomienda
-   pagar incompleta.
+1. Solo reparte dinero real: en mano, menos lo apartado, menos tu reserva de
+   seguridad. El ingreso diario esperado nunca cuenta como saldo.
+2. Lo crítico (corte, desalojo, embargo) siempre va primero.
+3. Lo demás se ordena por puntaje:
+     consecuencia del impago (1 a 4) × 2.5
+   + desarrollo personal (0 a 5)    × 1.15
+   + rentabilidad (0 a 5)           × 1
+   + prioridad manual               × 0.5
+   El desarrollo personal pesa un poco más que la rentabilidad, sin dejar
+   atrás los ingresos: con rentabilidades muy altas, la rentabilidad gana.
+4. Rentabilidad = cuántas veces regresa lo que pagas, en escala de 0 a 5.
+   Pagar $100 que deja $3,000 (30 veces) vale 4.9; pagar $800 que deja
+   $1,500 (1.9 veces) vale 1.5.
+5. Proyecta día por día tus ingresos hasta cada vencimiento; lo que el futuro
+   no alcanza a cubrir se aparta desde hoy. Si algo no se completa a tiempo,
+   primero salva lo que vence antes y sí alcanza.
+6. Lo que sobra se adelanta a los pagos cercanos y luego a saldos por encima
+   del mínimo, del más importante al menos.
+7. PAGAR cuando falta poco para vencer y alcanza; si no, RESERVAR.
 
-Criterios de fecha: un ingreso confirmado cuenta para lo que vence ese mismo
-día o después; el ingreso diario estimado solo cuenta para los días anteriores
-al vencimiento.
 
-En obligaciones con mínimo (tarjetas), al cambiar de periodo actualiza la
-fecha de vencimiento: el mínimo vuelve a exigirse para la nueva fecha.
+AVISOS (Configuración > Ajustes)
+
+- ¿Hoy recibiste tu ingreso?: desde la hora que elijas, si no registraste
+  nada. "Sí" lo guarda con un toque; "Otra cantidad"; "Nada hoy".
+- Pagos por vencer: el mismo día o los días antes que elijas.
+- ¿Llegó un ingreso esperado?: el día que debía llegar.
+- Recordar respaldo: cada 2 semanas.
+- En el teléfono: notificaciones del sistema. Solo en la app instalada en
+  la pantalla de inicio. Android puede avisarte con la app cerrada unas
+  veces al día; iPhone solo mientras la app sigue abierta o en segundo plano.
 
 
 ESTRUCTURA DEL CÓDIGO (paquete de código fuente)

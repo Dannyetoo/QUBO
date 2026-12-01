@@ -46,16 +46,103 @@ t('fechas: el día depende de la zona horaria, no del reloj UTC', () => {
   assert.ok(C.isDay('2026-02-28') && !C.isDay('2026-02-30') && !C.isDay('2026-13-01') && !C.isDay('26-1-1'));
 });
 
-t('ejemplo: paga lo que vence, aparta para la renta, respeta la reserva', () => {
+t('ejemplo: paga lo que vence, aparta por importancia, respeta la reserva', () => {
   const p = P(C.demo(NOW, TZ));
   assert.strictEqual(p.free, 320000);
   assert.strictEqual(p.distributable, 270000);
-  assert.deepStrictEqual(p.pay.map(a => [a.it.o.name, a.amount]), [['Luz', 78000]]);
-  assert.deepStrictEqual(p.reserve.map(a => [a.it.o.name, a.amount]), [['Renta', 192000]]);
+  assert.deepStrictEqual(p.pay.map(a => [a.it.o.name, a.amount]), [['Luz', 78000], ['Anuncio en redes', 10000]]);
   assert.strictEqual(p.keep, 50000);
   assert.strictEqual(p.shorts.length, 0);
   assert.strictEqual(p.next.it.o.name, 'Luz');
-  assert.strictEqual(p.next.projDaily, 180000);          // hoy y mañana; el día del vencimiento no cuenta
+  const names = p.items.map(i => i.o.name);
+  assert.ok(names.indexOf('Corte de cabello') < names.indexOf('Pago a Chocho'));
+  assert.ok(names.indexOf('Anuncio en redes') < names.indexOf('Pago a Chocho'));
+});
+
+t('rentabilidad: lo que más regresa por peso pagado pesa más', () => {
+  const a = C.impact({ amount: 10000, ret: 300000, dev: 0, sev: 'baja', prio: 3 });     // 100 → 3,000
+  const b = C.impact({ amount: 80000, ret: 150000, dev: 0, sev: 'baja', prio: 3 });     // 800 → 1,500
+  assert.ok(a.rent > 4.9 && a.rent <= 5 && b.rent > 1.5 && b.rent < 1.55);
+  assert.ok(a.score > b.score);
+  assert.strictEqual(C.impact({ amount: 1, ret: 1e12, dev: 0, sev: 'baja', prio: 3 }).rent, 5);   // tope
+  assert.strictEqual(C.impact({ amount: 5000, ret: 0, dev: 0, sev: 'baja', prio: 3 }).rent, 0);
+});
+
+t('desarrollo personal pesa un poco más que la rentabilidad, nunca más que la consecuencia', () => {
+  const base = { amount: 10000, sev: 'baja', prio: 3 };
+  const corte = C.impact(Object.assign({ ret: 0, dev: 3 }, base));
+  const chocho = C.impact(Object.assign({ amount: 10000, ret: 70000, dev: 0 }, base));    // rentabilidad 3.0
+  assert.ok(corte.score > chocho.score && corte.score - chocho.score < 0.5);
+  const s = mk(); open(s, 15000);
+  const c = ob(s, 'Corte de cabello', 15000, 2, 'baja', 3, { dev: 4 });
+  const ch = ob(s, 'Pago a Chocho', 15000, 2, 'baja', 3, { ret: 30000 });
+  let p = P(s);
+  assert.strictEqual(find(p.pay, c).amount, 15000);
+  assert.strictEqual(find(p.pay, ch), undefined);
+  // Con rentabilidad muy alta, Chocho sí supera al corte: el desarrollo solo va un poco arriba.
+  s.obligations.find(o => o.id === ch).ret = 450000;
+  p = P(s);
+  assert.strictEqual(find(p.pay, ch).amount, 15000);
+  // La consecuencia del impago sigue pesando: una deuda "alta" supera a un corte con desarrollo 4.
+  const s2 = mk(); open(s2, 15000);
+  ob(s2, 'Corte', 15000, 2, 'baja', 3, { dev: 4 });
+  const luz = ob(s2, 'Luz', 15000, 2, 'alta', 3);
+  assert.strictEqual(find(P(s2).pay, luz).amount, 15000);
+});
+
+t('lo crítico va primero aunque otra cosa tenga mucho impacto', () => {
+  const s = mk(); open(s, 10000);
+  const x = ob(s, 'Curso', 10000, 1, 'alta', 1, { dev: 5, ret: 10000000 });
+  const r = ob(s, 'Renta', 10000, 5, 'critica', 5);
+  const p = P(s);
+  assert.strictEqual(find(p.reserve, r).amount, 10000);
+  assert.strictEqual(find(p.pay, x), undefined);
+});
+
+t('tus datos actuales se leen igual con la nueva versión', () => {
+  const raw = JSON.parse(require('fs').readFileSync(__dirname + '/fixture-v1.json', 'utf8'));
+  const s = C.normalize(raw);
+  assert.ok(s, 'el respaldo viejo debe aceptarse');
+  assert.strictEqual(s.ledger.length, raw.ledger.length);
+  assert.strictEqual(s.obligations.length, raw.obligations.length);
+  assert.ok(s.obligations.every(o => o.ret === 0 && o.dev === 0));
+  assert.deepStrictEqual(s.settings.notif, C.blank(TZ).settings.notif);
+  const day = '2026-11-20', acc = C.account(s, day), acc0 = C.account(Object.assign(C.blank(TZ), raw, { settings: Object.assign(C.blank(TZ).settings, raw.settings) }), day);
+  assert.strictEqual(acc.cash, acc0.cash); assert.strictEqual(acc.reservedTotal, acc0.reservedTotal);
+  assert.deepStrictEqual(C.normalize(JSON.parse(JSON.stringify(s))), s);
+});
+
+t('avisos: pregunta el ingreso del día a la hora elegida y solo si no lo registraste', () => {
+  const s = mk({ settings: { daily: 50000 } });
+  const at = h => new Date(Date.UTC(2026, 9, 10, h + 6, 5));          // hora local de Ciudad de México
+  assert.strictEqual(C.notices(s, at(18)).filter(n => n.kind === 'income').length, 0);
+  const n = C.notices(s, at(19)).find(x => x.kind === 'income');
+  assert.ok(n && n.amount === 50000 && n.key === 'in:2026-10-10');
+  C.ops.income(s, { id: 'i', amount: 1000, ts: at(19).toISOString() });
+  assert.ok(!C.notices(s, at(20)).some(x => x.kind === 'income'));
+  const s2 = mk({ settings: { daily: 50000 } });
+  C.ops.dismiss(s2, { key: 'in:2026-10-10' }, '2026-10-10');
+  assert.ok(!C.notices(s2, at(20)).some(x => x.kind === 'income'));
+  assert.ok(C.notices(s2, new Date(Date.UTC(2026, 9, 12, 2, 0))).some(x => x.kind === 'income'));   // al día siguiente vuelve
+  C.ops.saveNotif(s2, { income: false });
+  assert.ok(!C.notices(s2, new Date(Date.UTC(2026, 9, 12, 2, 0))).some(x => x.kind === 'income'));
+  assert.strictEqual(C.ops.saveNotif(s2, { hour: 24 }).ok, false);
+});
+
+t('avisos: vencimientos, ingresos confirmados y respaldo', () => {
+  const s = mk(); open(s, 1000);
+  const a = ob(s, 'Luz', 78000, 1, 'alta', 1), b = ob(s, 'Renta', 1000, 5, 'critica', 1);
+  C.ops.addFuture(s, { id: 'f1', amount: 5000, date: TODAY, concept: 'Cobro' }, TODAY);
+  let k = C.notices(s, NOW).map(n => n.kind + ':' + (n.o ? n.o.id : ''));
+  assert.ok(k.includes('due:' + a) && !k.includes('due:' + b) && k.includes('expected:'));
+  C.ops.dismiss(s, { key: `due:${a}:${s.obligations[0].due}` }, TODAY);
+  assert.ok(!C.notices(s, NOW).some(n => n.kind === 'due'));
+  s.obligations[0].due = C.addDays(TODAY, 0);                          // nueva fecha: vuelve a avisar
+  assert.ok(C.notices(s, NOW).some(n => n.kind === 'due'));
+  for (let i = 0; i < 5; i++) C.ops.income(s, { id: 'x' + i, amount: 1, ts });
+  assert.ok(C.notices(s, NOW).some(n => n.kind === 'backup'));
+  C.ops.markBackup(s, { ts });
+  assert.ok(!C.notices(s, NOW).some(n => n.kind === 'backup'));
 });
 
 t('el ingreso diario nunca es saldo', () => {
@@ -316,7 +403,7 @@ t('2,000 casos aleatorios: invariantes de dinero y recomendaciones siempre ejecu
     const k = 1 + rnd(7);
     for (let j = 0; j < k; j++) {
       const amount = 1 + rnd(900000), partial = rnd(2) === 1;
-      const id = ob(s, 'O' + j, amount, rnd(45) - 5, sevs[rnd(4)], 1 + rnd(5), { partial, min: partial && rnd(2) ? 1 + rnd(amount) : 0, status: rnd(9) ? 'activa' : 'pausa' });
+      const id = ob(s, 'O' + j, amount, rnd(45) - 5, sevs[rnd(4)], 1 + rnd(5), { partial, min: partial && rnd(2) ? 1 + rnd(amount) : 0, status: rnd(9) ? 'activa' : 'pausa', ret: rnd(2) ? rnd(3000000) : 0, dev: rnd(6) });
       if (rnd(3) === 0) C.ops.reserve(s, { id: 'pre' + id, ob: id, amount: 1 + rnd(amount), ts }, TODAY);
     }
     if (rnd(2)) C.ops.addFuture(s, { id: 'f' + i, amount: 1 + rnd(600000), date: C.addDays(TODAY, rnd(30)), concept: '' }, TODAY);
