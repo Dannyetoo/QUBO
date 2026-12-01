@@ -90,6 +90,27 @@ t('desarrollo personal pesa un poco más que la rentabilidad, nunca más que la 
   assert.strictEqual(find(P(s2).pay, luz).amount, 15000);
 });
 
+t('relaciones y productividad suman al puntaje, en orden personal > relaciones > productividad > rentabilidad', () => {
+  const base = { amount: 10000, sev: 'baja', prio: 3, ret: 0, dev: 0, rel: 0, prod: 0 };
+  const sc = x => C.impact(Object.assign({}, base, x)).score;
+  assert.ok(sc({ dev: 3 }) > sc({ rel: 3 }) && sc({ rel: 3 }) > sc({ prod: 3 }) && sc({ prod: 3 }) > sc({ ret: 70000 }));
+  assert.ok(sc({ rel: 3 }) - sc({ prod: 3 }) < 0.5);
+  const s = mk(); open(s, 20000);
+  const regalo = ob(s, 'Regalo de cumpleaños', 20000, 2, 'baja', 3, { rel: 4 });
+  const nada = ob(s, 'Suscripción', 20000, 2, 'baja', 3);
+  const p = P(s);
+  assert.strictEqual(find(p.pay, regalo).amount, 20000);
+  assert.strictEqual(find(p.pay, nada), undefined);
+  const r = C.ops.saveObligation(s, { newId: 'n9', entry: 'e9', ts, name: 'Internet', amount: 50000, pending: null, due: C.addDays(TODAY, 4), sev: 'media', prio: 3, partial: false, min: 0, dest: '', status: 'activa', ret: 0, dev: 0, prod: 5, rel: 1 }, TODAY);
+  assert.ok(r.ok);
+  const o = s.obligations.find(x => x.id === 'n9');
+  assert.deepStrictEqual([o.prod, o.rel], [5, 1]);
+  assert.strictEqual(C.ops.saveObligation(s, { id: 'n9', entry: 'e10', ts, name: 'Internet', amount: 50000, pending: null, due: o.due, sev: 'media', prio: 3, partial: false, min: 0, dest: '', status: 'activa', prod: 6 }, TODAY).ok, false);
+  const n1 = C.normalize(JSON.parse(JSON.stringify(s)));
+  assert.deepStrictEqual(C.normalize(JSON.parse(JSON.stringify(n1))), n1);
+  assert.deepStrictEqual([n1.obligations[0].rel, n1.obligations[2].prod], [4, 5]);
+});
+
 t('lo crítico va primero aunque otra cosa tenga mucho impacto', () => {
   const s = mk(); open(s, 10000);
   const x = ob(s, 'Curso', 10000, 1, 'alta', 1, { dev: 5, ret: 10000000 });
@@ -105,7 +126,7 @@ t('tus datos actuales se leen igual con la nueva versión', () => {
   assert.ok(s, 'el respaldo viejo debe aceptarse');
   assert.strictEqual(s.ledger.length, raw.ledger.length);
   assert.strictEqual(s.obligations.length, raw.obligations.length);
-  assert.ok(s.obligations.every(o => o.ret === 0 && o.dev === 0));
+  assert.ok(s.obligations.every(o => o.ret === 0 && o.dev === 0 && o.prod === 0 && o.rel === 0));
   assert.deepStrictEqual(s.settings.notif, C.blank(TZ).settings.notif);
   const day = '2026-11-20', acc = C.account(s, day), acc0 = C.account(Object.assign(C.blank(TZ), raw, { settings: Object.assign(C.blank(TZ).settings, raw.settings) }), day);
   assert.strictEqual(acc.cash, acc0.cash); assert.strictEqual(acc.reservedTotal, acc0.reservedTotal);
@@ -403,7 +424,7 @@ t('2,000 casos aleatorios: invariantes de dinero y recomendaciones siempre ejecu
     const k = 1 + rnd(7);
     for (let j = 0; j < k; j++) {
       const amount = 1 + rnd(900000), partial = rnd(2) === 1;
-      const id = ob(s, 'O' + j, amount, rnd(45) - 5, sevs[rnd(4)], 1 + rnd(5), { partial, min: partial && rnd(2) ? 1 + rnd(amount) : 0, status: rnd(9) ? 'activa' : 'pausa', ret: rnd(2) ? rnd(3000000) : 0, dev: rnd(6) });
+      const id = ob(s, 'O' + j, amount, rnd(45) - 5, sevs[rnd(4)], 1 + rnd(5), { partial, min: partial && rnd(2) ? 1 + rnd(amount) : 0, status: rnd(9) ? 'activa' : 'pausa', ret: rnd(2) ? rnd(3000000) : 0, dev: rnd(6), prod: rnd(6), rel: rnd(6) });
       if (rnd(3) === 0) C.ops.reserve(s, { id: 'pre' + id, ob: id, amount: 1 + rnd(amount), ts }, TODAY);
     }
     if (rnd(2)) C.ops.addFuture(s, { id: 'f' + i, amount: 1 + rnd(600000), date: C.addDays(TODAY, rnd(30)), concept: '' }, TODAY);

@@ -77,10 +77,14 @@ CÓMO DECIDE
 3. Lo demás se ordena por puntaje:
      consecuencia del impago (1 a 4) × 2.5
    + desarrollo personal (0 a 5)    × 1.15
+   + relaciones (0 a 5)             × 1.1
+   + productividad (0 a 5)          × 1.05
    + rentabilidad (0 a 5)           × 1
    + prioridad manual               × 0.5
-   El desarrollo personal pesa un poco más que la rentabilidad, sin dejar
-   atrás los ingresos: con rentabilidades muy altas, la rentabilidad gana.
+   Lo personal va un poco arriba de lo económico, sin dejar atrás los
+   ingresos: con rentabilidades muy altas, la rentabilidad gana.
+   Relaciones: si el pago cuida tu relación con la persona (0 = no cambia).
+   Productividad: si te hace más productivo (0 = nada).
 4. Rentabilidad = cuántas veces regresa lo que pagas, en escala de 0 a 5.
    Pagar $100 que deja $3,000 (30 veces) vale 4.9; pagar $800 que deja
    $1,500 (1.9 veces) vale 1.5.

@@ -10,9 +10,10 @@ const Core = (() => {
   const DAY = 86400000;
   const SEV = { critica: 4, alta: 3, media: 2, baja: 1 };
   const SEV_LABEL = { critica: 'Crítica', alta: 'Alta', media: 'Media', baja: 'Baja' };
-  // Pesos del puntaje de importancia. El desarrollo personal pesa un poco más que la rentabilidad (1.15 contra 1),
+  // Pesos del puntaje de importancia. Lo personal va un poco arriba de lo económico:
+  // desarrollo personal 1.15 > relaciones 1.1 > productividad 1.05 > rentabilidad 1,
   // y la consecuencia del impago pesa más que ambos por punto.
-  const W = { sev: 2.5, dev: 1.15, rent: 1, prio: 0.5 };
+  const W = { sev: 2.5, dev: 1.15, rel: 1.1, prod: 1.05, rent: 1, prio: 0.5 };
   const NOTIF = { income: true, hour: 19, due: true, dueDays: 1, expected: true, backup: true, phone: false };
   const isInt = Number.isSafeInteger;
 
@@ -130,6 +131,8 @@ const Core = (() => {
         created: str(o.created, 40) ? o.created : '',
         ret: nn(o.ret) && o.ret <= 1e13 ? o.ret : 0,
         dev: isInt(o.dev) && o.dev >= 0 && o.dev <= 5 ? o.dev : 0,
+        prod: isInt(o.prod) && o.prod >= 0 && o.prod <= 5 ? o.prod : 0,
+        rel: isInt(o.rel) && o.rel >= 0 && o.rel <= 5 ? o.rel : 0,
       });
     }
     const fids = new Set();
@@ -216,9 +219,9 @@ const Core = (() => {
     return Math.min(5, Math.log2(1 + o.ret / o.amount));
   }
   function impact(o) {
-    const rent = rentScore(o), dev = o.dev || 0;
-    const score = W.sev * SEV[o.sev] + W.dev * dev + W.rent * rent + W.prio * (3 - o.prio);
-    return { rent, dev, score: Math.round(score * 100) / 100, ratio: o.ret ? o.ret / o.amount : 0 };
+    const rent = rentScore(o), dev = o.dev || 0, prod = o.prod || 0, rel = o.rel || 0;
+    const score = W.sev * SEV[o.sev] + W.dev * dev + W.rel * rel + W.prod * prod + W.rent * rent + W.prio * (3 - o.prio);
+    return { rent, dev, prod, rel, score: Math.round(score * 100) / 100, ratio: o.ret ? o.ret / o.amount : 0 };
   }
 
   /* ---------- Motor de priorización ---------- */
@@ -227,7 +230,8 @@ const Core = (() => {
     Reglas, en orden:
     1. Solo se reparte dinero disponible real (en mano − reservado) por encima de la reserva de seguridad.
     2. Importancia: lo crítico (corte, desalojo, embargo) siempre va primero. El resto se ordena por puntaje:
-       2.5 × consecuencia (1–4) + 1.15 × desarrollo personal (0–5) + 1 × rentabilidad (0–5) + 0.5 × (3 − prioridad manual).
+       2.5 × consecuencia (1–4) + 1.15 × desarrollo personal + 1.1 × relaciones + 1.05 × productividad
+       + 1 × rentabilidad (las cuatro de 0 a 5) + 0.5 × (3 − prioridad manual).
        Empates: lo que vence antes.
     3. Cada obligación se intenta cubrir con el ingreso proyectado MÁS TARDÍO que llegue antes de su vencimiento;
        solo lo que el futuro no cubre reclama dinero de hoy ("protegido").
@@ -507,6 +511,10 @@ const Core = (() => {
       if (!(isInt(min) && min >= 0 && min <= d.amount)) return fail('El mínimo no puede superar el monto.');
       if (d.ret == null) d.ret = 0;
       if (d.dev == null) d.dev = 0;
+      if (d.prod == null) d.prod = 0;
+      if (d.rel == null) d.rel = 0;
+      if (!(isInt(d.prod) && d.prod >= 0 && d.prod <= 5)) return fail('Productividad: del 0 al 5.');
+      if (!(isInt(d.rel) && d.rel >= 0 && d.rel <= 5)) return fail('Relaciones: del 0 al 5.');
       if (!(isInt(d.ret) && d.ret >= 0 && d.ret <= 1e13)) return fail('Revisa la rentabilidad.');
       if (!(isInt(d.dev) && d.dev >= 0 && d.dev <= 5)) return fail('Desarrollo personal: del 0 al 5.');
       let o = d.id ? s.obligations.find(x => x.id === d.id) : null;
@@ -524,7 +532,7 @@ const Core = (() => {
       Object.assign(o, {
         name, amount: d.amount, paidBefore: d.amount - paid - pending, due: d.due, sev: d.sev, prio: d.prio,
         partial: d.partial === true, min, dest: text(d.dest, 120), status: d.status === 'pausa' ? 'pausa' : 'activa',
-        ret: d.ret, dev: d.dev,
+        ret: d.ret, dev: d.dev, prod: d.prod, rel: d.rel,
       });
       const b = account(s, today).by.get(o.id);
       const excess = o.status === 'pausa' ? b.reserved : b.reserved - b.pending;
@@ -628,7 +636,7 @@ const Core = (() => {
     s.demo = true;
     Object.assign(s.settings, { daily: 90000, safety: 50000 });
     const ob = (id, name, amount, days, sev, prio, extra) => s.obligations.push(Object.assign(
-      { id, name, amount, paidBefore: 0, due: addDays(today, days), sev, prio, partial: false, min: 0, dest: '', status: 'activa', created: ts + id, ret: 0, dev: 0 }, extra));
+      { id, name, amount, paidBefore: 0, due: addDays(today, days), sev, prio, partial: false, min: 0, dest: '', status: 'activa', created: ts + id, ret: 0, dev: 0, prod: 0, rel: 0 }, extra));
     ob('ej-luz', 'Luz', 78000, 2, 'alta', 2, { dest: 'Recibo en línea o tienda' });
     ob('ej-renta', 'Renta', 650000, 6, 'critica', 1, { dest: 'Transferencia al arrendador' });
     ob('ej-tarjeta', 'Tarjeta de crédito', 1240000, 9, 'alta', 2, { partial: true, min: 124000, dest: 'App del banco' });
